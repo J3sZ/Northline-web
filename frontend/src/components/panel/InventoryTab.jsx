@@ -33,6 +33,7 @@ import {
   fetchKardexMovements,
   fetchPurchases,
   importInventoryExcelFile,
+  lookupProductOem,
   receivePurchaseOrder,
   saveAdminProduct,
 } from '../../services/adminService'
@@ -44,8 +45,10 @@ const EMPTY_PRODUCT = {
   alt_oem_codes: '',
   name: '',
   subtitle: '',
+  compatible_vehicles: '',
   description: '',
   brand: '',
+  brands: [],
   category: '',
   tier: 'Estándar',
   cost_usd: '0.00',
@@ -89,6 +92,8 @@ export default function InventoryTab({
   const [productForm, setProductForm] = useState(EMPTY_PRODUCT)
   const [imageFile, setImageFile] = useState(null)
   const [savingProduct, setSavingProduct] = useState(false)
+  const [lookingUpOem, setLookingUpOem] = useState(false)
+  const [oemHint, setOemHint] = useState('')
   const [importingExcel, setImportingExcel] = useState(false)
   const excelInputRef = useRef(null)
 
@@ -231,9 +236,12 @@ export default function InventoryTab({
   const openNewProduct = () => {
     setEditingProduct('new')
     setImageFile(null)
+    setOemHint('')
+    const firstBrandId = meta.brands[0]?.id || ''
     setProductForm({
       ...EMPTY_PRODUCT,
-      brand: meta.brands[0]?.id || '',
+      brand: firstBrandId,
+      brands: firstBrandId ? [Number(firstBrandId)] : [],
       category: meta.categories[0]?.id || '',
     })
   }
@@ -241,6 +249,14 @@ export default function InventoryTab({
   const openEditProduct = (prod) => {
     setEditingProduct(prod)
     setImageFile(null)
+    setOemHint('')
+    const initialBrands =
+      Array.isArray(prod.compatible_brand_ids) &&
+      prod.compatible_brand_ids.length > 0
+        ? prod.compatible_brand_ids.map((id) => Number(id))
+        : prod.brand
+          ? [Number(prod.brand)]
+          : []
     setProductForm({
       store_sku: prod.store_sku || '',
       reference: prod.reference || '',
@@ -248,8 +264,10 @@ export default function InventoryTab({
       alt_oem_codes: prod.alt_oem_codes || '',
       name: prod.name || '',
       subtitle: prod.subtitle || '',
+      compatible_vehicles: prod.compatible_vehicles || '',
       description: prod.description || '',
-      brand: prod.brand || '',
+      brand: prod.brand || initialBrands[0] || '',
+      brands: initialBrands,
       category: prod.category || '',
       tier: prod.tier || 'Estándar',
       cost_usd: prod.cost_usd || '0.00',
@@ -264,30 +282,113 @@ export default function InventoryTab({
     })
   }
 
+  const toggleProductBrand = (brandId) => {
+    const numId = Number(brandId)
+    setProductForm((prev) => {
+      const current = Array.isArray(prev.brands) ? prev.brands : []
+      const exists = current.includes(numId)
+      const next = exists
+        ? current.filter((id) => id !== numId)
+        : [...current, numId]
+      return {
+        ...prev,
+        brands: next,
+        brand: next[0] || '',
+      }
+    })
+  }
+
+  const handleSelectAllBrands = () => {
+    const allIds = meta.brands.map((b) => Number(b.id))
+    setProductForm((prev) => ({
+      ...prev,
+      brands: allIds,
+      brand: allIds[0] || '',
+    }))
+  }
+
+  const handleLookupOem = async () => {
+    const oem = (productForm.oem_code || '').trim()
+    if (!oem) {
+      setOemHint('Ingresa un código OEM primero para consultar compatibilidad.')
+      return
+    }
+    setLookingUpOem(true)
+    setOemHint('')
+    try {
+      const res = await lookupProductOem(token, {
+        oem_code: oem,
+        name: productForm.name,
+      })
+      if (res.found) {
+        setProductForm((prev) => {
+          const prevBrands = Array.isArray(prev.brands) ? prev.brands : []
+          const nextBrands = Array.from(
+            new Set([
+              ...prevBrands,
+              ...(res.matched_brand_ids || []).map((x) => Number(x)),
+            ]),
+          )
+          return {
+            ...prev,
+            brands: nextBrands,
+            brand: prev.brand || nextBrands[0] || '',
+            subtitle: prev.subtitle || res.subtitle || '',
+            alt_oem_codes: prev.alt_oem_codes || res.alt_oem_codes || '',
+            compatible_vehicles:
+              res.compatible_vehicles || prev.compatible_vehicles || '',
+          }
+        })
+      }
+      setOemHint(res.message || '')
+    } catch (err) {
+      setOemHint(err.message)
+    } finally {
+      setLookingUpOem(false)
+    }
+  }
+
   const handleSaveProduct = async (e) => {
     e.preventDefault()
-    setSavingProduct(true)
     setError('')
     setFeedback('')
+    const selectedBrands =
+      Array.isArray(productForm.brands) && productForm.brands.length > 0
+        ? productForm.brands.map((id) => Number(id))
+        : productForm.brand
+          ? [Number(productForm.brand)]
+          : []
+    if (selectedBrands.length === 0) {
+      setError('Selecciona al menos una marca compatible para el repuesto.')
+      return
+    }
+    const primaryBrandId = Number(selectedBrands[0])
+
+    setSavingProduct(true)
     try {
       let body
       const isEdit = editingProduct !== 'new'
       if (imageFile) {
         const fd = new FormData()
         Object.entries(productForm).forEach(([k, v]) => {
-          if (k === 'clear_image') return
+          if (k === 'clear_image' || k === 'brands' || k === 'brand') return
           if (k === 'owner' && !v) return
           if (isEdit && k === 'stock_quantity') return
           fd.append(k, String(v))
         })
+        fd.append('brand', String(primaryBrandId))
+        fd.append('brands', JSON.stringify(selectedBrands))
         fd.append('image', imageFile)
         body = fd
       } else {
-        const payload = { ...productForm }
+        const payload = {
+          ...productForm,
+          brand: primaryBrandId,
+          brands: selectedBrands,
+        }
         if (!payload.owner) delete payload.owner
         if (isEdit) delete payload.stock_quantity
         if (!isEdit || !payload.clear_image) delete payload.clear_image
-        payload.brand = Number(payload.brand)
         payload.category = Number(payload.category)
         body = payload
       }
@@ -688,7 +789,12 @@ export default function InventoryTab({
                         )}
                       </td>
                       <td className="px-4 py-3 text-slate-700">
-                        <div>{prod.brand_name}</div>
+                        <div>
+                          {(prod.brand_names && prod.brand_names.length > 0
+                            ? prod.brand_names
+                            : [prod.brand_name]
+                          ).join(' · ')}
+                        </div>
                         <div className="text-[11px] text-slate-500">
                           {prod.category_name} · {prod.tier}
                         </div>
@@ -966,15 +1072,30 @@ export default function InventoryTab({
                 <label className="mb-1 block text-xs font-semibold text-[#0B1F3A]">
                   Código OEM del fabricante
                 </label>
-                <input
-                  type="text"
-                  value={productForm.oem_code}
-                  onChange={(e) =>
-                    setProductForm((p) => ({ ...p, oem_code: e.target.value }))
-                  }
-                  placeholder="Ej. 58101-1WA35 (aparte del SKU)"
-                  className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm text-[#0B1F3A]"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={productForm.oem_code}
+                    onChange={(e) =>
+                      setProductForm((p) => ({ ...p, oem_code: e.target.value }))
+                    }
+                    placeholder="Ej. 58101-1WA35 o 7090"
+                    className="min-w-0 flex-1 rounded-md border border-[#C0C5CE] px-3 py-2 text-sm text-[#0B1F3A]"
+                  />
+                  <button
+                    type="button"
+                    disabled={lookingUpOem}
+                    onClick={handleLookupOem}
+                    title="Buscar vehículos compatibles automáticamente por OEM"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[#0B1F3A] px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-[#132D52] disabled:opacity-60"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>{lookingUpOem ? '...' : 'Auto OEM'}</span>
+                  </button>
+                </div>
+                {oemHint && (
+                  <p className="mt-1 text-[11px] text-slate-600">{oemHint}</p>
+                )}
               </div>
 
               <div className="sm:col-span-2">
@@ -1020,7 +1141,7 @@ export default function InventoryTab({
 
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-semibold text-[#0B1F3A]">
-                  Compatibilidad / Modelos *
+                  Compatibilidad / Resumen corto *
                 </label>
                 <input
                   type="text"
@@ -1034,28 +1155,94 @@ export default function InventoryTab({
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#0B1F3A]">
-                  Marca *
-                </label>
-                <select
-                  required
-                  value={productForm.brand}
+              <div className="sm:col-span-2">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-[#0B1F3A]">
+                    Vehículos compatibles (lista ampliada para búsqueda){' '}
+                    <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 uppercase">
+                      Soporta 50+ carros
+                    </span>
+                  </label>
+                </div>
+                <textarea
+                  rows={3}
+                  value={productForm.compatible_vehicles}
                   onChange={(e) =>
-                    setProductForm((p) => ({ ...p, brand: e.target.value }))
+                    setProductForm((p) => ({
+                      ...p,
+                      compatible_vehicles: e.target.value,
+                    }))
                   }
-                  className="w-full rounded-md border border-[#C0C5CE] bg-white px-3 py-2 text-sm text-[#0B1F3A]"
-                >
-                  {meta.brands.length === 0 ? (
-                    <option value="">Crea una marca primero</option>
-                  ) : (
-                    meta.brands.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  placeholder="Pega o autocompleta por OEM: Hyundai Accent 1.5/1.6 (2000-2011), Hyundai Elantra 1.8/2.0 (1996-2012), Kia Rio..., Chevrolet Optra..."
+                  className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-xs text-[#0B1F3A]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-[#0B1F3A]">
+                    Marcas compatibles (puedes elegir una, varias o todas) *
+                  </label>
+                  <div className="flex gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllBrands}
+                      className="cursor-pointer font-semibold text-[#C8102E] hover:underline"
+                    >
+                      Seleccionar todas ({meta.brands.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProductForm((p) => ({
+                          ...p,
+                          brands: meta.brands[0]?.id ? [Number(meta.brands[0].id)] : [],
+                          brand: meta.brands[0]?.id || '',
+                        }))
+                      }
+                      className="cursor-pointer text-slate-500 hover:underline"
+                    >
+                      Solo 1ra
+                    </button>
+                  </div>
+                </div>
+                {meta.brands.length === 0 ? (
+                  <p className="text-xs text-slate-500">Crea una marca primero</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2 rounded-md border border-[#C0C5CE]/80 bg-[#F8FAFC] p-2.5">
+                    {meta.brands.map((b) => {
+                      const numId = Number(b.id)
+                      const checked = (productForm.brands || []).includes(numId)
+                      return (
+                        <label
+                          key={b.id}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            checked
+                              ? 'border-[#0B1F3A] bg-[#0B1F3A] text-white'
+                              : 'border-[#C0C5CE] bg-white text-[#0B1F3A] hover:border-[#0B1F3A]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleProductBrand(numId)}
+                            className="sr-only"
+                          />
+                          <span>{b.name}</span>
+                          {b.status === 'COMING_SOON' && (
+                            <span
+                              className={`text-[9px] uppercase ${
+                                checked ? 'text-[#C0C5CE]' : 'text-slate-400'
+                              }`}
+                            >
+                              (Próx.)
+                            </span>
+                          )}
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1408,10 +1595,15 @@ export default function InventoryTab({
                       </div>
                       <div>
                         <span className="text-[10px] font-semibold text-slate-500 uppercase">
-                          Marca / Categoría
+                          Marca(s) / Categoría
                         </span>
                         <p className="font-semibold text-[#0B1F3A]">
-                          {detailProduct.brand_name} · {detailProduct.category_name}
+                          {(detailProduct.brand_names &&
+                          detailProduct.brand_names.length > 0
+                            ? detailProduct.brand_names
+                            : [detailProduct.brand_name]
+                          ).join(' · ')}{' '}
+                          · {detailProduct.category_name}
                         </p>
                         <p className="text-[11px] text-slate-500">
                           Gama {detailProduct.tier}
@@ -1453,6 +1645,17 @@ export default function InventoryTab({
                     </div>
                   </div>
                 </div>
+
+                {detailProduct.compatible_vehicles && (
+                  <div className="rounded-md border border-[#C0C5CE]/60 bg-[#F8FAFC] p-3 text-xs">
+                    <span className="font-semibold text-slate-500 uppercase">
+                      Vehículos Compatibles (Búsqueda por Carro)
+                    </span>
+                    <p className="mt-1 leading-relaxed text-[#0B1F3A]">
+                      {detailProduct.compatible_vehicles}
+                    </p>
+                  </div>
+                )}
 
                 {detailProduct.description && (
                   <div className="rounded-md border border-[#C0C5CE]/60 bg-[#F8FAFC] p-3 text-xs">

@@ -22,7 +22,14 @@ import {
 
 export default function ProductDetailPage() {
   const { lookup } = useParams()
-  const { catalogProducts, storeRate, addToCart, isCartPaused } = useStore()
+  const {
+    catalogProducts,
+    storeRate,
+    addToCart,
+    isCartPaused,
+    priceMode,
+    setPriceMode,
+  } = useStore()
 
   const cachedMatch = catalogProducts.find(
     (p) =>
@@ -101,8 +108,10 @@ export default function ProductDetailPage() {
     )
   }
 
+  const refBcvUnit = Number(product.refBcvPriceUsd ?? product.priceUsd ?? 0)
+  const streetUnit = Number(product.streetPriceUsd ?? product.priceUsd ?? 0)
   const pricing = calculatePriceBreakdown(
-    product.priceUsd,
+    refBcvUnit,
     storeRate?.exchange_rate_ves_per_usd,
     storeRate?.iva_rate_percent,
   )
@@ -110,6 +119,19 @@ export default function ProductDetailPage() {
   const unitIvaTotal = pricing.ivaUsd * quantity
   const grandTotalUsd = pricing.totalWithIvaUsd * quantity
   const grandTotalVes = pricing.totalWithIvaVes * quantity
+  const streetSubtotal = Math.round(streetUnit * quantity * 100) / 100
+  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
+  const streetIgtfUsd = calculateIgtf(streetSubtotal, true, igtfPct)
+  const streetTotalWithIgtf =
+    Math.round((streetSubtotal + streetIgtfUsd) * 100) / 100
+  const productBrands =
+    Array.isArray(product.brands) && product.brands.length > 0
+      ? product.brands
+      : [product.brand]
+  const compatibleList = (product.compatibleVehicles || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean)
 
   const altCodes = (product.alt_oem_codes || '')
     .split(',')
@@ -187,9 +209,14 @@ export default function ProductDetailPage() {
             <div className="flex flex-col justify-between space-y-5 lg:col-span-7">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="rounded bg-[#0B1F3A] px-2.5 py-1 font-semibold tracking-wide text-white uppercase">
-                    {product.brand}
-                  </span>
+                  {productBrands.map((bName) => (
+                    <span
+                      key={bName}
+                      className="rounded bg-[#0B1F3A] px-2.5 py-1 font-semibold tracking-wide text-white uppercase"
+                    >
+                      {bName}
+                    </span>
+                  ))}
                   <span className="rounded border border-[#C0C5CE] bg-[#F8FAFC] px-2.5 py-1 font-semibold text-[#0B1F3A]">
                     {product.category}
                   </span>
@@ -253,62 +280,146 @@ export default function ProductDetailPage() {
                   )}
                 </div>
 
-                {/* Desglose de Precio $ REF BCV + IVA 16% + Conversión Bs */}
+                {/* Desglose de Precio $ REF BCV vs USD Divisa */}
                 <div className="mt-5 rounded-lg border border-[#0B1F3A]/20 bg-white p-4 shadow-xs">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#C0C5CE]/50 pb-2.5">
-                    <span className="font-display text-xs font-bold tracking-wide text-[#0B1F3A] uppercase">
-                      Estructura de Precio ({quantity}{' '}
-                      {quantity === 1 ? 'unidad' : 'unidades'})
-                    </span>
-                    <span className="rounded bg-[#0B1F3A]/8 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0B1F3A]">
-                      Tasa {storeRate?.source || 'BCV'}:{' '}
-                      {Number(pricing.exchangeRate).toFixed(4)} Bs/USD
-                    </span>
+                    <div>
+                      <span className="font-display block text-xs font-bold tracking-wide text-[#0B1F3A] uppercase">
+                        Estructura de Precio ({quantity}{' '}
+                        {quantity === 1 ? 'unidad' : 'unidades'})
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-slate-500">
+                        Tasa {storeRate?.source || 'BCV'}:{' '}
+                        {Number(pricing.exchangeRate).toFixed(4)} Bs/USD
+                      </span>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label="Seleccionar moneda de precio"
+                      className="inline-flex rounded-md border border-[#C0C5CE] bg-[#F8FAFC] p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPriceMode('REF_BCV')}
+                        className={`cursor-pointer rounded px-2.5 py-1 font-semibold transition-colors ${
+                          priceMode === 'REF_BCV'
+                            ? 'bg-[#0B1F3A] text-white'
+                            : 'text-[#0B1F3A] hover:bg-white'
+                        }`}
+                      >
+                        $ REF BCV (Bs.)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPriceMode('USD')}
+                        className={`cursor-pointer rounded px-2.5 py-1 font-semibold transition-colors ${
+                          priceMode === 'USD'
+                            ? 'bg-[#C8102E] text-white'
+                            : 'text-[#0B1F3A] hover:bg-white'
+                        }`}
+                      >
+                        USD (Divisa)
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="space-y-2 text-sm">
-                    <div className="flex items-center justify-between text-slate-600">
-                      <span>Precio Base ($ REF BCV)</span>
-                      <span className="font-mono font-semibold text-[#0B1F3A]">
-                        ${unitBaseTotal.toFixed(2)} USD
-                      </span>
+                  {priceMode === 'USD' ? (
+                    <div className="space-y-2 text-sm">
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Precio Base en Divisa (USD Calle)</span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          ${streetSubtotal.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>
+                          IGTF Divisas ({igtfPct.toFixed(0)}% pago en moneda extranjera)
+                        </span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          +${streetIgtfUsd.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-2">
+                        <span className="font-display font-bold text-[#0B1F3A]">
+                          Total en Divisa (Efectivo / Zelle / Binance)
+                        </span>
+                        <span className="font-display text-2xl font-bold text-[#C8102E]">
+                          ${streetTotalWithIgtf.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between rounded-md bg-[#F8FAFC] px-3 py-2.5">
+                        <span className="text-xs font-semibold text-slate-600 uppercase">
+                          Equivalente en $ REF BCV c/ IVA (Exento IGTF en Bs.)
+                        </span>
+                        <span className="font-display text-sm font-bold text-[#0B1F3A]">
+                          ${grandTotalUsd.toFixed(2)} REF BCV · {formatBs(grandTotalVes)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between text-slate-600">
-                      <span>IVA ({pricing.ivaPercent}%)</span>
-                      <span className="font-mono font-semibold text-[#0B1F3A]">
-                        +${unitIvaTotal.toFixed(2)} USD
-                      </span>
+                  ) : (
+                    <div className="space-y-2 text-sm">
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Precio Base ($ REF BCV)</span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          ${unitBaseTotal.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>IVA ({pricing.ivaPercent}%)</span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          +${unitIvaTotal.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-2">
+                        <span className="font-display font-bold text-[#0B1F3A]">
+                          Total con IVA ($ REF BCV)
+                        </span>
+                        <span className="font-display text-2xl font-bold text-[#C8102E]">
+                          ${grandTotalUsd.toFixed(2)} REF BCV
+                        </span>
+                      </div>
+                      <div className="flex items-baseline justify-between rounded-md bg-[#F8FAFC] px-3 py-2.5">
+                        <span className="text-xs font-semibold text-slate-600 uppercase">
+                          Conversión Total en Bolívares (Tasa BCV)
+                        </span>
+                        <span className="font-display text-lg font-bold text-[#0B1F3A]">
+                          {formatBs(grandTotalVes)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Pagos en Bolívares exentos de IGTF · En Divisa (USD): $
+                        {streetSubtotal.toFixed(2)} +{' '}
+                        {igtfPct.toFixed(0)}% IGTF ={' '}
+                        <strong>${streetTotalWithIgtf.toFixed(2)} USD</strong>.
+                      </p>
                     </div>
-                    <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-2">
-                      <span className="font-display font-bold text-[#0B1F3A]">
-                        Total con IVA ($ REF BCV)
-                      </span>
-                      <span className="font-display text-2xl font-bold text-[#C8102E]">
-                        ${grandTotalUsd.toFixed(2)} REF BCV
-                      </span>
-                    </div>
-                    <div className="flex items-baseline justify-between rounded-md bg-[#F8FAFC] px-3 py-2.5">
-                      <span className="text-xs font-semibold text-slate-600 uppercase">
-                        Conversión Total en Bolívares (Tasa BCV)
-                      </span>
-                      <span className="font-display text-lg font-bold text-[#0B1F3A]">
-                        {formatBs(grandTotalVes)}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      Pagos en Bolívares exentos de IGTF · Si pagas en divisa
-                      (USD/Zelle/Binance) aplica +
-                      {Number(storeRate?.igtf_rate_percent ?? 3).toFixed(0)}% IGTF
-                      (+$
-                      {calculateIgtf(
-                        grandTotalUsd,
-                        true,
-                        storeRate?.igtf_rate_percent,
-                      ).toFixed(2)}{' '}
-                      USD).
-                    </p>
-                  </div>
+                  )}
                 </div>
+
+                {/* Lista extendida de vehículos compatibles */}
+                {compatibleList.length > 0 && (
+                  <div className="mt-5 rounded-lg border border-[#C0C5CE]/70 bg-[#F8FAFC] p-4">
+                    <div className="mb-2 flex items-center justify-between">
+                      <h2 className="font-display text-xs font-bold tracking-wide text-[#0B1F3A] uppercase">
+                        Vehículos Compatibles ({compatibleList.length})
+                      </h2>
+                      <span className="text-[11px] text-slate-500">
+                        Aplica búsqueda directa por modelo y año
+                      </span>
+                    </div>
+                    <div className="flex max-h-44 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                      {compatibleList.map((car) => (
+                        <span
+                          key={car}
+                          className="rounded border border-[#C0C5CE]/80 bg-white px-2 py-0.5 text-[11px] font-medium text-[#0B1F3A]"
+                        >
+                          {car}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Especificaciones adicionales */}
                 {product.description && (

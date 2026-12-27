@@ -21,6 +21,7 @@ from .excel_pdf import (
     import_inventory_from_excel,
 )
 from .models import Brand, Category, InventoryMovement, Product, Purchase, Supplier
+from .oem_catalog import lookup_oem_compatibility
 from .serializers import (
     BrandSerializer,
     CategorySerializer,
@@ -37,6 +38,8 @@ from .services import adjust_product_stock, receive_purchase
 
 def _destroy_protected_taxonomy(instance, noun: str):
     product_count = instance.products.count()
+    if hasattr(instance, 'shared_products'):
+        product_count += instance.shared_products.exclude(brand=instance).count()
     if product_count > 0:
         return Response(
             {
@@ -98,7 +101,11 @@ class SupplierViewSet(viewsets.ModelViewSet):
 
 
 class ProductInventoryViewSet(viewsets.ModelViewSet):
-    queryset = Product.objects.select_related('brand', 'category', 'owner').all()
+    queryset = (
+        Product.objects.select_related('brand', 'category', 'owner')
+        .prefetch_related('compatible_brands')
+        .all()
+    )
     permission_classes = [IsProductOwnerOrInventoryManager]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
@@ -123,20 +130,26 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
 
         q = (self.request.query_params.get('q') or '').strip()
         if q:
-            qs = qs.filter(
-                Q(name__icontains=q)
-                | Q(reference__icontains=q)
-                | Q(oem_code__icontains=q)
-                | Q(alt_oem_codes__icontains=q)
-                | Q(subtitle__icontains=q)
-            )
+            for token in q.split():
+                qs = qs.filter(
+                    Q(name__icontains=token)
+                    | Q(reference__icontains=token)
+                    | Q(oem_code__icontains=token)
+                    | Q(alt_oem_codes__icontains=token)
+                    | Q(subtitle__icontains=token)
+                    | Q(compatible_vehicles__icontains=token)
+                    | Q(brand__name__icontains=token)
+                    | Q(compatible_brands__name__icontains=token)
+                )
         brand = self.request.query_params.get('brand')
         if brand:
-            qs = qs.filter(brand__name__iexact=brand)
+            qs = qs.filter(
+                Q(brand__name__iexact=brand) | Q(compatible_brands__name__iexact=brand)
+            )
         low_stock = self.request.query_params.get('low_stock')
         if low_stock in {'1', 'true', 'True'}:
             qs = qs.filter(stock_quantity__lte=F('min_stock_alert'))
-        return qs
+        return qs.distinct()
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -152,6 +165,13 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
             instance.image.delete(save=False)
             instance.image = None
             instance.save(update_fields=['image'])
+
+    @action(detail=False, methods=['post'], url_path='lookup-oem')
+    def lookup_oem(self, request):
+        oem_code = request.data.get('oem_code', '')
+        part_name = request.data.get('name', '')
+        result = lookup_oem_compatibility(oem_code=oem_code, part_name=part_name)
+        return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='low-stock')
     def low_stock(self, request):

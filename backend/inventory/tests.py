@@ -427,3 +427,74 @@ class PartnerInventoryAndReportsTests(APITestCase):
             self.client.delete(f'/api/inventory/brands/{unused_brand.data["id"]}/').status_code,
             status.HTTP_204_NO_CONTENT,
         )
+
+    def test_multibrand_oem_auto_fitment_vehicle_search_and_price_modes(self):
+        from accounting.models import AccountingConfig
+
+        hyundai = Brand.objects.create(name='Hyundai', status=Brand.Status.ACTIVE)
+        gm = Brand.objects.create(name='General Motors', status=Brand.Status.COMING_SOON)
+        jeep = Brand.objects.create(name='Jeep', status=Brand.Status.ACTIVE)
+
+        cfg = AccountingConfig.get_solo()
+        cfg.bcv_gap_percent = Decimal('25.00')
+        cfg.save(update_fields=['bcv_gap_percent'])
+
+        # 1. Endpoint lookup-oem detecta múltiples marcas y vehículos reales para NGK 7090
+        self.client.force_authenticate(user=self.owner)
+        lookup_resp = self.client.post(
+            '/api/inventory/products/lookup-oem/',
+            {'oem_code': '7090', 'name': 'Bujía NGK 7090'},
+            format='json',
+        )
+        self.assertEqual(lookup_resp.status_code, status.HTTP_200_OK)
+        self.assertTrue(lookup_resp.data['found'])
+        self.assertIn('Hyundai', lookup_resp.data['matched_brand_names'])
+        self.assertIn('Chevrolet Optra', lookup_resp.data['compatible_vehicles'])
+
+        # 2. Crear repuesto con múltiples marcas (incluyendo COMING_SOON) y auto-completado por OEM 7090
+        create_resp = self.client.post(
+            '/api/inventory/products/',
+            {
+                'oem_code': '7090',
+                'name': 'Bujía NGK G-Power 7090',
+                'subtitle': 'Kia · Hyundai · Optra · Jeep',
+                'brands': [self.brand.id, hyundai.id, gm.id, jeep.id],
+                'category': self.category.id,
+                'cost_usd': '3.50',
+                'price_usd': '8.00',
+                'stock_quantity': 40,
+            },
+            format='json',
+        )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(set(create_resp.data['brand_names']), {'Kia', 'Hyundai', 'General Motors', 'Jeep'})
+        self.assertIn('Hyundai Elantra', create_resp.data['compatible_vehicles'])
+
+        # 3. Tienda pública filtra por cualquiera de las marcas y muestra streetPriceUsd vs refBcvPriceUsd
+        self.client.force_authenticate(user=None)
+        for brand_filter in ['Kia', 'Hyundai', 'General Motors', 'Jeep']:
+            r = self.client.get(f'/api/store/products/?marca={brand_filter}')
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+            self.assertTrue(any(p['name'] == 'Bujía NGK G-Power 7090' for p in r.data['results']))
+
+        # 4. Cliente busca su carro + año ("Elantra 2009" u "Optra 2008") y encuentra la bujía
+        for car_q in ['Elantra 2009', 'Optra 2008', 'Lancer 2010']:
+            sr = self.client.get(f'/api/store/products/?q={car_q}')
+            self.assertEqual(sr.status_code, status.HTTP_200_OK)
+            item = next(p for p in sr.data['results'] if p['oem_code'] == '7090')
+            self.assertEqual(item['streetPriceUsd'], 8.0)
+            self.assertEqual(item['refBcvPriceUsd'], 10.0)
+            self.assertEqual(item['priceUsd'], 10.0)
+            self.assertEqual(set(item['brands']), {'Kia', 'Hyundai', 'General Motors', 'Jeep'})
+
+        # 5. Excel exporta e importa múltiples marcas separadas por coma + Vehículos Compatibles
+        self.client.force_authenticate(user=self.owner)
+        exp_resp = self.client.get('/api/inventory/products/excel-template/?with_data=true')
+        self.assertEqual(exp_resp.status_code, status.HTTP_200_OK)
+        wb = load_workbook(io.BytesIO(exp_resp.content))
+        ws = wb['Inventario']
+        headers = [c.value for c in ws[4]]
+        row5_brands = ws.cell(row=5, column=headers.index('* Marca') + 1).value
+        self.assertIn('Kia', row5_brands)
+        self.assertIn('Hyundai', row5_brands)
+        self.assertIn('Hyundai Elantra', ws.cell(row=5, column=headers.index('Vehículos Compatibles (Opcional)') + 1).value)

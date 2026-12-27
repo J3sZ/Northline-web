@@ -16,15 +16,27 @@ const TIER_STYLES = {
 }
 
 export default function ProductCard({ product }) {
-  const { addToCart, storeRate, isCartPaused } = useStore()
+  const { addToCart, storeRate, isCartPaused, priceMode } = useStore()
   const [justAdded, setJustAdded] = useState(false)
 
   const detailUrl = `/repuesto/${encodeURIComponent(product.reference || product.id)}`
+  const streetBaseUsd = Number(product.streetPriceUsd ?? product.priceUsd ?? 0)
+  const refBcvBaseUsd = Number(product.refBcvPriceUsd ?? product.priceUsd ?? 0)
   const pricing = calculatePriceBreakdown(
-    product.priceUsd,
+    refBcvBaseUsd,
     storeRate?.exchange_rate_ves_per_usd,
     storeRate?.iva_rate_percent,
   )
+  const brandsList =
+    Array.isArray(product.brands) && product.brands.length > 0
+      ? product.brands
+      : [product.brand]
+  const brandLabel =
+    brandsList.length > 2
+      ? `${brandsList.slice(0, 2).join(' · ')} +${brandsList.length - 2}`
+      : brandsList.join(' · ')
+  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
+  const streetWithIgtf = Math.round(streetBaseUsd * (1 + igtfPct / 100) * 100) / 100
 
   const handleAdd = () => {
     if (!addToCart(product, 1)) return
@@ -55,10 +67,13 @@ export default function ProductCard({ product }) {
 
         <div className="p-4 pb-3">
           <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-            <span className="font-semibold tracking-wide text-[#0B1F3A]/75 uppercase">
-              {product.brand}
+            <span
+              title={brandsList.join(', ')}
+              className="truncate font-semibold tracking-wide text-[#0B1F3A]/75 uppercase"
+            >
+              {brandLabel}
             </span>
-            <span className="rounded border border-[#C0C5CE]/50 bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#0B1F3A]/80">
+            <span className="shrink-0 rounded border border-[#C0C5CE]/50 bg-[#F8FAFC] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#0B1F3A]/80">
               Ref: {product.reference}
             </span>
           </div>
@@ -91,21 +106,43 @@ export default function ProductCard({ product }) {
 
       <div className="border-t border-[#C0C5CE]/40 px-4 pt-3 pb-4">
         <div className="mb-3">
-          <div className="flex items-baseline justify-between">
-            <span className="font-display text-lg font-bold text-[#0B1F3A]">
-              {formatUSD(pricing.baseUsd)}
-            </span>
-            <span className="text-[11px] font-medium text-emerald-700">
-              Disponible
-            </span>
-          </div>
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            + IVA ({pricing.ivaPercent}%):{' '}
-            <strong className="text-[#0B1F3A]">
-              ${pricing.totalWithIvaUsd.toFixed(2)} REF BCV
-            </strong>{' '}
-            · {formatBs(pricing.totalWithIvaVes)}
-          </p>
+          {priceMode === 'USD' ? (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className="font-display text-lg font-bold text-[#0B1F3A]">
+                  {formatUSD(streetBaseUsd, 'USD')}
+                </span>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  Disponible
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Divisa (+{igtfPct.toFixed(0)}% IGTF:{' '}
+                <strong className="text-[#0B1F3A]">
+                  ${streetWithIgtf.toFixed(2)}
+                </strong>
+                ) · REF BCV: ${pricing.totalWithIvaUsd.toFixed(2)}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className="font-display text-lg font-bold text-[#0B1F3A]">
+                  {formatUSD(pricing.baseUsd, 'REF BCV')}
+                </span>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  Disponible
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                + IVA ({pricing.ivaPercent}%):{' '}
+                <strong className="text-[#0B1F3A]">
+                  ${pricing.totalWithIvaUsd.toFixed(2)} REF BCV
+                </strong>{' '}
+                · {formatBs(pricing.totalWithIvaVes)}
+              </p>
+            </>
+          )}
         </div>
 
         <button

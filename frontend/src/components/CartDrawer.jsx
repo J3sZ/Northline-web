@@ -30,6 +30,9 @@ export default function CartDrawer() {
     cartItems,
     cartCount,
     cartSubtotal,
+    cartStreetSubtotal,
+    priceMode,
+    setPriceMode,
     pendingOrder,
     isCartPaused,
     orderResolutionNotice,
@@ -75,6 +78,10 @@ export default function CartDrawer() {
     storeRate?.exchange_rate_ves_per_usd,
     storeRate?.iva_rate_percent,
   )
+  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
+  const streetBase = Math.round((cartStreetSubtotal || 0) * 100) / 100
+  const streetIgtf = calculateIgtf(streetBase, true, igtfPct)
+  const streetTotalWithIgtf = Math.round((streetBase + streetIgtf) * 100) / 100
 
   const updateShippingField = (field, value) => {
     if (isCartPaused) return
@@ -346,7 +353,16 @@ export default function CartDrawer() {
                           </div>
 
                           <span className="font-display text-xs font-bold text-[#0B1F3A]">
-                            {formatUSD(item.priceUsd * item.quantity)}
+                            {priceMode === 'USD'
+                              ? formatUSD(
+                                  Number(item.streetPriceUsd ?? item.priceUsd) *
+                                    item.quantity,
+                                  'USD',
+                                )
+                              : formatUSD(
+                                  item.priceUsd * item.quantity,
+                                  'REF BCV',
+                                )}
                           </span>
                         </div>
                       </div>
@@ -471,43 +487,99 @@ export default function CartDrawer() {
 
           {cartItems.length > 0 && (
             <div className="border-t border-[#C0C5CE]/70 bg-[#F8FAFC] p-4">
-              <div className="mb-3 space-y-1 text-xs">
-                <div className="flex items-center justify-between text-slate-600">
-                  <span>Subtotal Base ($ REF BCV)</span>
-                  <span className="font-mono font-semibold text-[#0B1F3A]">
-                    ${pricing.baseUsd.toFixed(2)}
-                  </span>
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-600">
+                  Ver resumen en:
+                </span>
+                <div className="inline-flex rounded border border-[#C0C5CE] bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode('REF_BCV')}
+                    className={`cursor-pointer rounded px-2 py-0.5 font-semibold ${
+                      priceMode === 'REF_BCV'
+                        ? 'bg-[#0B1F3A] text-white'
+                        : 'text-[#0B1F3A]'
+                    }`}
+                  >
+                    $ REF BCV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode('USD')}
+                    className={`cursor-pointer rounded px-2 py-0.5 font-semibold ${
+                      priceMode === 'USD'
+                        ? 'bg-[#C8102E] text-white'
+                        : 'text-[#0B1F3A]'
+                    }`}
+                  >
+                    USD Divisa
+                  </button>
                 </div>
-                <div className="flex items-center justify-between text-slate-600">
-                  <span>IVA ({pricing.ivaPercent}%)</span>
-                  <span className="font-mono font-semibold text-[#0B1F3A]">
-                    +${pricing.ivaUsd.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-1.5">
-                  <span className="font-semibold text-[#0B1F3A]">
-                    Monto a cancelar
-                  </span>
-                  <div className="text-right">
-                    <span className="font-display block text-base font-bold text-[#C8102E]">
-                      ${pricing.totalWithIvaUsd.toFixed(2)} REF BCV
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-[#0B1F3A]">
-                      {formatBs(pricing.totalWithIvaVes)}
+              </div>
+
+              {priceMode === 'USD' ? (
+                <div className="mb-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Subtotal USD (Divisa)</span>
+                    <span className="font-mono font-semibold text-[#0B1F3A]">
+                      ${streetBase.toFixed(2)}
                     </span>
                   </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>IGTF ({igtfPct.toFixed(0)}% pago en divisa)</span>
+                    <span className="font-mono font-semibold text-[#0B1F3A]">
+                      +${streetIgtf.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-1.5">
+                    <span className="font-semibold text-[#0B1F3A]">
+                      Total en Divisa USD
+                    </span>
+                    <div className="text-right">
+                      <span className="font-display block text-base font-bold text-[#C8102E]">
+                        ${streetTotalWithIgtf.toFixed(2)} USD
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">
+                        REF BCV c/IVA: ${pricing.totalWithIvaUsd.toFixed(2)} (
+                        {formatBs(pricing.totalWithIvaVes)})
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <p className="mt-1.5 text-[10px] leading-snug text-slate-500">
-                  Pagos en Bs. exentos de IGTF. Si pagas en divisa aplica +
-                  {Number(storeRate?.igtf_rate_percent ?? 3).toFixed(0)}% IGTF (+$
-                  {calculateIgtf(
-                    pricing.totalWithIvaUsd,
-                    true,
-                    storeRate?.igtf_rate_percent,
-                  ).toFixed(2)}{' '}
-                  USD).
-                </p>
-              </div>
+              ) : (
+                <div className="mb-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Subtotal Base ($ REF BCV)</span>
+                    <span className="font-mono font-semibold text-[#0B1F3A]">
+                      ${pricing.baseUsd.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>IVA ({pricing.ivaPercent}%)</span>
+                    <span className="font-mono font-semibold text-[#0B1F3A]">
+                      +${pricing.ivaUsd.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-1.5">
+                    <span className="font-semibold text-[#0B1F3A]">
+                      Monto a cancelar
+                    </span>
+                    <div className="text-right">
+                      <span className="font-display block text-base font-bold text-[#C8102E]">
+                        ${pricing.totalWithIvaUsd.toFixed(2)} REF BCV
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-[#0B1F3A]">
+                        {formatBs(pricing.totalWithIvaVes)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-1 text-[10px] leading-snug text-slate-500">
+                    Pagos en Bs. exentos de IGTF · En Divisa USD: $
+                    {streetBase.toFixed(2)} + {igtfPct.toFixed(0)}% IGTF ={' '}
+                    <strong>${streetTotalWithIgtf.toFixed(2)} USD</strong>.
+                  </p>
+                </div>
+              )}
 
               <button
                 type="submit"

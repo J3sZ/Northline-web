@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.signing import BadSignature, Signer
 from django.db.models import Q
+import re
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -74,10 +75,16 @@ class PublicBrandListView(APIView):
     def get(self, request):
         active = Brand.objects.filter(status=Brand.Status.ACTIVE)
         upcoming = Brand.objects.filter(status=Brand.Status.COMING_SOON)
+        catalog_brands = Brand.objects.filter(
+            Q(status=Brand.Status.ACTIVE)
+            | Q(products__is_active=True)
+            | Q(shared_products__is_active=True)
+        ).distinct()
         return Response(
             {
                 'brands': PublicBrandSerializer(active, many=True).data,
                 'upcoming_brands': PublicBrandSerializer(upcoming, many=True).data,
+                'catalog_brands': PublicBrandSerializer(catalog_brands, many=True).data,
             }
         )
 
@@ -100,26 +107,66 @@ class PublicProductListView(generics.ListAPIView):
         return ctx
 
     def get_queryset(self):
-        qs = Product.objects.select_related('brand', 'category').filter(is_active=True)
+        qs = (
+            Product.objects.select_related('brand', 'category')
+            .prefetch_related('compatible_brands')
+            .filter(is_active=True)
+        )
 
         q = (self.request.query_params.get('q') or '').strip()
         if q:
-            qs = qs.filter(
-                Q(name__icontains=q)
-                | Q(reference__icontains=q)
-                | Q(oem_code__icontains=q)
-                | Q(alt_oem_codes__icontains=q)
-                | Q(subtitle__icontains=q)
-                | Q(brand__name__icontains=q)
-                | Q(category__name__icontains=q)
-                | Q(tier__icontains=q)
-            )
+            text_tokens = []
+            year_tokens = []
+            for token in q.split():
+                if token.isdigit() and len(token) == 4 and 1960 <= int(token) <= 2035:
+                    year_tokens.append(int(token))
+                else:
+                    text_tokens.append(token)
+            for token in text_tokens:
+                qs = qs.filter(
+                    Q(name__icontains=token)
+                    | Q(reference__icontains=token)
+                    | Q(oem_code__icontains=token)
+                    | Q(alt_oem_codes__icontains=token)
+                    | Q(subtitle__icontains=token)
+                    | Q(compatible_vehicles__icontains=token)
+                    | Q(brand__name__icontains=token)
+                    | Q(compatible_brands__name__icontains=token)
+                    | Q(category__name__icontains=token)
+                    | Q(tier__icontains=token)
+                )
+            if year_tokens:
+                matched_pks = []
+                for prod in qs.distinct():
+                    haystack = ' '.join(
+                        [
+                            prod.name,
+                            prod.subtitle,
+                            prod.compatible_vehicles,
+                            prod.oem_code,
+                            prod.alt_oem_codes,
+                        ]
+                    )
+                    ranges = [
+                        (int(a), int(b))
+                        for a, b in re.findall(r'\b(19\d{2}|20\d{2})\s*[-–]\s*(19\d{2}|20\d{2})\b', haystack)
+                    ]
+                    ok = True
+                    for yr in year_tokens:
+                        in_text = str(yr) in haystack
+                        in_range = any(lo <= yr <= hi for lo, hi in ranges)
+                        if not (in_text or in_range):
+                            ok = False
+                            break
+                    if ok:
+                        matched_pks.append(prod.pk)
+                qs = qs.filter(pk__in=matched_pks)
 
         marcas = self.request.query_params.getlist('marca')
         if marcas:
             marca_q = Q()
             for m in marcas:
-                marca_q |= Q(brand__name__iexact=m)
+                marca_q |= Q(brand__name__iexact=m) | Q(compatible_brands__name__iexact=m)
             qs = qs.filter(marca_q)
 
         categorias = self.request.query_params.getlist('categoria')
@@ -152,7 +199,7 @@ class PublicProductListView(generics.ListAPIView):
         else:
             qs = qs.order_by('-featured_rank', 'name')
 
-        return qs
+        return qs.distinct()
 
 
 class PublicProductDetailView(APIView):
@@ -160,14 +207,11 @@ class PublicProductDetailView(APIView):
 
     def get(self, request, lookup):
         product = None
+        base_qs = Product.objects.select_related('brand', 'category').prefetch_related('compatible_brands')
         if str(lookup).isdigit():
-            product = Product.objects.select_related('brand', 'category').filter(
-                pk=int(lookup), is_active=True
-            ).first()
+            product = base_qs.filter(pk=int(lookup), is_active=True).first()
         if not product:
-            product = Product.objects.select_related('brand', 'category').filter(
-                reference__iexact=lookup, is_active=True
-            ).first()
+            product = base_qs.filter(reference__iexact=lookup, is_active=True).first()
         if not product:
             return Response(
                 {'detail': 'Repuesto no encontrado.'}, status=status.HTTP_404_NOT_FOUND

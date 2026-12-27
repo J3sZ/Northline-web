@@ -112,6 +112,13 @@ export async function saveAdminProduct(token, payload, productId = null) {
   })
 }
 
+export async function lookupProductOem(token, { oem_code = '', name = '' }) {
+  return authedJson('/inventory/products/lookup-oem/', token, {
+    method: 'POST',
+    body: { oem_code, name },
+  })
+}
+
 export async function adjustProductStock(token, payload) {
   return authedJson('/inventory/products/adjust-stock/', token, {
     method: 'POST',

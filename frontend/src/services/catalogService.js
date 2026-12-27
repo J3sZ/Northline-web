@@ -66,6 +66,11 @@ export async function fetchStoreCatalog() {
       ? brandsRes.data.upcoming_brands.map(mapBrand)
       : []
 
+  const catalogFilterBrands =
+    brandsRes.ok && Array.isArray(brandsRes.data?.catalog_brands)
+      ? brandsRes.data.catalog_brands.map(mapBrand)
+      : brands
+
   const categories =
     categoriesRes.ok && Array.isArray(categoriesRes.data)
       ? categoriesRes.data.map((c) => ({
@@ -98,6 +103,7 @@ export async function fetchStoreCatalog() {
   return {
     brands,
     upcomingBrands,
+    catalogFilterBrands,
     categories,
     products,
     exchangeRate,
@@ -246,17 +252,59 @@ export async function apiFetchOrderStatus(statusToken) {
   )
 }
 
-export function getPriceBounds(products = productsData) {
+export function getProductModePrice(product, priceMode = 'REF_BCV') {
+  if (!product) return 0
+  if (priceMode === 'USD') {
+    return Number(product.streetPriceUsd ?? product.priceUsd ?? 0)
+  }
+  return Number(product.refBcvPriceUsd ?? product.priceUsd ?? 0)
+}
+
+export function getPriceBounds(products = productsData, priceMode = 'REF_BCV') {
   if (!products.length) return { min: 0, max: 200 }
-  const prices = products.map((p) => Number(p.priceUsd))
+  const prices = products.map((p) => getProductModePrice(p, priceMode))
   return {
     min: Math.floor(Math.min(...prices)),
     max: Math.ceil(Math.max(...prices)),
   }
 }
 
-export function formatUSD(amount) {
-  return `$${Number(amount).toFixed(2)} USD`
+export function formatUSD(amount, suffix = 'USD') {
+  return `$${Number(amount).toFixed(2)} ${suffix}`
+}
+
+function matchesSearchTokens(product, normalizedQuery) {
+  const brandList =
+    Array.isArray(product.brands) && product.brands.length > 0
+      ? product.brands
+      : [product.brand]
+  const haystack = [
+    product.name,
+    product.reference,
+    product.oem_code || '',
+    product.alt_oem_codes || '',
+    product.subtitle || '',
+    product.compatibleVehicles || '',
+    ...brandList,
+    product.category || '',
+    product.tier || '',
+  ]
+    .join(' ')
+    .toLowerCase()
+
+  const rangeMatches = Array.from(
+    haystack.matchAll(/\b(19\d{2}|20\d{2})\s*[-–]\s*(19\d{2}|20\d{2})\b/g),
+  ).map((m) => [Number(m[1]), Number(m[2])])
+
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean)
+  return tokens.every((token) => {
+    if (haystack.includes(token)) return true
+    if (/^(19\d{2}|20\d{2})$/.test(token)) {
+      const yr = Number(token)
+      return rangeMatches.some(([lo, hi]) => yr >= lo && yr <= hi)
+    }
+    return false
+  })
 }
 
 export function filterAndSortProducts({
@@ -268,30 +316,23 @@ export function filterAndSortProducts({
   minPrice = 0,
   maxPrice = Number.POSITIVE_INFINITY,
   sortBy = 'featured',
+  priceMode = 'REF_BCV',
 }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
 
   const filtered = products.filter((product) => {
-    if (normalizedQuery) {
-      const searchable = [
-        product.name,
-        product.reference,
-        product.oem_code || '',
-        product.alt_oem_codes || '',
-        product.subtitle,
-        product.brand,
-        product.category,
-        product.tier,
-      ]
-        .join(' ')
-        .toLowerCase()
-      if (!searchable.includes(normalizedQuery)) {
-        return false
-      }
+    if (normalizedQuery && !matchesSearchTokens(product, normalizedQuery)) {
+      return false
     }
 
-    if (selectedBrands.length > 0 && !selectedBrands.includes(product.brand)) {
-      return false
+    if (selectedBrands.length > 0) {
+      const productBrands =
+        Array.isArray(product.brands) && product.brands.length > 0
+          ? product.brands
+          : [product.brand]
+      if (!productBrands.some((b) => selectedBrands.includes(b))) {
+        return false
+      }
     }
 
     if (
@@ -305,7 +346,8 @@ export function filterAndSortProducts({
       return false
     }
 
-    if (product.priceUsd < minPrice || product.priceUsd > maxPrice) {
+    const modePrice = getProductModePrice(product, priceMode)
+    if (modePrice < minPrice || modePrice > maxPrice) {
       return false
     }
 
@@ -314,9 +356,15 @@ export function filterAndSortProducts({
 
   const sorted = [...filtered]
   if (sortBy === 'price-asc') {
-    sorted.sort((a, b) => a.priceUsd - b.priceUsd)
+    sorted.sort(
+      (a, b) =>
+        getProductModePrice(a, priceMode) - getProductModePrice(b, priceMode),
+    )
   } else if (sortBy === 'price-desc') {
-    sorted.sort((a, b) => b.priceUsd - a.priceUsd)
+    sorted.sort(
+      (a, b) =>
+        getProductModePrice(b, priceMode) - getProductModePrice(a, priceMode),
+    )
   } else {
     sorted.sort((a, b) => (b.featuredRank ?? 0) - (a.featuredRank ?? 0))
   }

@@ -6,6 +6,7 @@ from .models import (
     Brand,
     Category,
     InventoryMovement,
+    OemFitment,
     Product,
     Purchase,
     PurchaseItem,
@@ -58,13 +59,15 @@ class ProductAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
         'warehouse_location',
         'is_active',
     )
-    list_filter = ('brand', 'category', 'tier', 'owner', 'is_active')
+    list_filter = ('brand', 'compatible_brands', 'category', 'tier', 'owner', 'is_active')
+    filter_horizontal = ('compatible_brands',)
     search_fields = (
         'reference',
         'oem_code',
         'alt_oem_codes',
         'name',
         'subtitle',
+        'compatible_vehicles',
         'owner__partner_code',
     )
     ordering = ('-featured_rank', 'reference')
@@ -149,3 +152,9 @@ class PurchaseAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
     search_fields = ('purchase_number', 'invoice_number', 'supplier__name')
     readonly_fields = ('purchase_number', 'total_usd', 'received_at', 'created_at')
     inlines = [PurchaseItemInline]
+
+
+@admin.register(OemFitment)
+class OemFitmentAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
+    list_display = ('oem_code', 'part_name', 'brands_csv', 'source', 'updated_at')
+    search_fields = ('oem_code', 'alt_oem_codes', 'brands_csv', 'compatible_vehicles')

@@ -144,6 +144,18 @@ class Product(models.Model):
     subtitle = models.CharField('Compatibilidad / Vehículos', max_length=220)
     description = models.TextField('Especificaciones técnicas', blank=True)
     brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name='products')
+    compatible_brands = models.ManyToManyField(
+        Brand,
+        blank=True,
+        related_name='shared_products',
+        verbose_name='Marcas compatibles',
+    )
+    compatible_vehicles = models.TextField(
+        'Vehículos compatibles (búsqueda por carro)',
+        blank=True,
+        default='',
+        help_text='Lista amplia de carros, años y motores compatibles para búsqueda directa (soporta 50+ modelos).',
+    )
     category = models.ForeignKey(Category, on_delete=models.PROTECT, related_name='products')
     tier = models.CharField('Gama / Nivel', max_length=20, choices=Tier.choices, default=Tier.ESTANDAR)
 
@@ -217,6 +229,21 @@ class Product(models.Model):
             parts = [p.strip() for p in re.split(r'[\n,;]+', self.alt_oem_codes) if p.strip()]
             self.alt_oem_codes = ', '.join(dict.fromkeys(parts))
         super().save(*args, **kwargs)
+
+    @property
+    def all_brands(self) -> list[Brand]:
+        ordered = [self.brand] if self.brand_id else []
+        if self.pk:
+            seen = {self.brand_id}
+            for b in self.compatible_brands.all():
+                if b.pk not in seen:
+                    ordered.append(b)
+                    seen.add(b.pk)
+        return ordered
+
+    @property
+    def brand_names(self) -> list[str]:
+        return [b.name for b in self.all_brands]
 
     @property
     def partner_code(self) -> str:
@@ -355,3 +382,34 @@ class PurchaseItem(models.Model):
 
     def __str__(self) -> str:
         return f'{self.quantity}x {self.product.reference} @ ${self.unit_cost_usd}'
+
+
+class OemFitment(models.Model):
+    """Base de conocimiento de compatibilidad vehicular por código OEM."""
+
+    oem_code = models.CharField('Código OEM', max_length=80)
+    normalized_oem = models.CharField('OEM normalizado', max_length=80, unique=True, db_index=True)
+    part_name = models.CharField('Repuesto referencial', max_length=180, blank=True, default='')
+    subtitle = models.CharField('Resumen corto de compatibilidad', max_length=220, blank=True, default='')
+    alt_oem_codes = models.CharField('Códigos OEM alternativos', max_length=300, blank=True, default='')
+    brands_csv = models.CharField('Marcas compatibles', max_length=255, blank=True, default='')
+    compatible_vehicles = models.TextField('Vehículos compatibles', blank=True, default='')
+    source = models.CharField('Fuente', max_length=30, default='CATALOG')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Compatibilidad OEM'
+        verbose_name_plural = 'Catálogo de Compatibilidad OEM'
+        ordering = ['oem_code']
+
+    @staticmethod
+    def normalize(code: str) -> str:
+        return re.sub(r'[^A-Z0-9]', '', (code or '').upper())
+
+    def save(self, *args, **kwargs):
+        self.oem_code = (self.oem_code or '').strip().upper()
+        self.normalized_oem = self.normalize(self.oem_code)
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f'{self.oem_code} · {self.brands_csv}'

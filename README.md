@@ -100,6 +100,10 @@ Al iniciar sesión en la tienda web con una cuenta **`ADMINISTRADOR`**, **`OWNER
 - **`OWNER` / `ADMINISTRADOR` / `DEV`**: Resumen financiero, Inventario y Compras (alta/edición de repuestos, ajustes de stock, Kardex, proveedores), Ventas POS y pedidos Web (cobros mixtos USD/Bs, guías MRW/Zoom/Tealca, anulaciones), Contabilidad (cajas, tasa USD/Bs, asientos, aportes/retiros de socios para `OWNER`/`DEV`, bitácora del bot), Reportes imprimibles/PDF y gestión de Usuarios/Roles.
 - **`SOCIO`**: Resumen de sus propios productos/ventas, carga y edición de su inventario con prefijo automático `<CODIGO_SOCIO>-SKU`, Kardex, historial de ventas propias y reportes imprimibles/PDF aislados.
 
+## Manual de Uso para Socios
+
+Consulta la guía operativa paso a paso para tus socios en [`MANUAL_SOCIOS.md`](MANUAL_SOCIOS.md) (acceso a `/panel`, prefijos SKU por socio, códigos OEM alternativos, carga masiva con Excel en USD calle, cálculo automático de `$ REF BCV + IVA 16% + IGTF 3%`, Kardex, ventas aisladas y reportes PDF).
+
 ## Despliegue en Homelab Ubuntu Server (Docker + PostgreSQL + Cloudflare Tunnel)
 
 Consulta la guía paso a paso completa en [`DEPLOY_UBUNTU.md`](DEPLOY_UBUNTU.md) (incluye subida a GitHub, instalación en Ubuntu Server, configuración de Cloudflare Tunnel, creación de usuarios `OWNER`/`DEV`, migración opcional de `NLAP_db` y respaldos diarios con `cron`).

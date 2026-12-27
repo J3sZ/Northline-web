@@ -29,8 +29,12 @@ class PublicProductSerializer(serializers.ModelSerializer):
     """
 
     brand = serializers.CharField(source='brand.name', read_only=True)
+    brands = serializers.SerializerMethodField()
+    compatibleVehicles = serializers.CharField(source='compatible_vehicles', read_only=True)
     category = serializers.CharField(source='category.name', read_only=True)
     priceUsd = serializers.SerializerMethodField()
+    streetPriceUsd = serializers.SerializerMethodField()
+    refBcvPriceUsd = serializers.SerializerMethodField()
     inStock = serializers.SerializerMethodField()
     featuredRank = serializers.IntegerField(source='featured_rank', read_only=True)
     image = serializers.CharField(source='resolved_image', read_only=True)
@@ -41,22 +45,36 @@ class PublicProductSerializer(serializers.ModelSerializer):
             'id',
             'name',
             'subtitle',
+            'compatibleVehicles',
             'description',
             'store_sku',
             'reference',
             'oem_code',
             'alt_oem_codes',
             'brand',
+            'brands',
             'category',
             'tier',
             'priceUsd',
+            'streetPriceUsd',
+            'refBcvPriceUsd',
             'stock_quantity',
             'inStock',
             'image',
             'featuredRank',
         ]
 
+    def get_brands(self, obj) -> list[str]:
+        return obj.brand_names
+
     def get_priceUsd(self, obj) -> float:
+        gap = self.context.get('bcv_gap_percent') if self.context else None
+        return float(apply_bcv_gap(obj.price_usd, gap_percent=gap))
+
+    def get_streetPriceUsd(self, obj) -> float:
+        return float(obj.price_usd)
+
+    def get_refBcvPriceUsd(self, obj) -> float:
         gap = self.context.get('bcv_gap_percent') if self.context else None
         return float(apply_bcv_gap(obj.price_usd, gap_percent=gap))
 

@@ -25,6 +25,7 @@ from accounting.services import (
     get_iva_rate_percent,
 )
 from .models import Brand, Category, InventoryMovement, Product
+from .oem_catalog import lookup_oem_compatibility, remember_product_fitment
 
 
 EXCEL_COLUMNS = [
@@ -72,11 +73,19 @@ EXCEL_COLUMNS = [
         'align': 'left',
     },
     {
+        'key': 'vehiculos_compatibles',
+        'label': 'Vehículos Compatibles (Opcional)',
+        'group': '2. DESCRIPCIÓN Y CLASIFICACIÓN',
+        'group_color': '1E3A5F',
+        'width': 44,
+        'align': 'left',
+    },
+    {
         'key': 'marca',
         'label': '* Marca',
         'group': '2. DESCRIPCIÓN Y CLASIFICACIÓN',
         'group_color': '1E3A5F',
-        'width': 17,
+        'width': 22,
         'align': 'center',
     },
     {
@@ -221,7 +230,11 @@ _EXCEL_HEADER_ALIASES = {
     'nombre del repuesto': 'nombre',
     'compatibilidad': 'compatibilidad',
     'compatibilidad / modelos': 'compatibilidad',
+    'vehiculos_compatibles': 'vehiculos_compatibles',
+    'vehiculos compatibles (opcional)': 'vehiculos_compatibles',
+    'vehiculos compatibles': 'vehiculos_compatibles',
     'marca': 'marca',
+    'marca(s)': 'marca',
     'categoria': 'categoria',
     'gama': 'gama',
     'gama / nivel': 'gama',
@@ -378,7 +391,8 @@ def build_inventory_excel_template(
                 'codigo_oem_alternativos': prod.alt_oem_codes or None,
                 'nombre': prod.name,
                 'compatibilidad': prod.subtitle,
-                'marca': prod.brand.name,
+                'vehiculos_compatibles': prod.compatible_vehicles or None,
+                'marca': ', '.join(prod.brand_names) or prod.brand.name,
                 'categoria': prod.category.name,
                 'gama': prod.tier,
                 'costo_usd': float(prod.cost_usd),
@@ -905,10 +919,20 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
             continue
 
         brand_raw = str(get_cell(raw_row, 'marca', '')).strip()
-        brand = brands_map.get(brand_raw.lower())
-        if not brand:
-            errors.append(f'Fila {row_num}: marca "{brand_raw}" no reconocida.')
+        brand_tokens = [b.strip() for b in re.split(r'[,;]+', brand_raw) if b.strip()]
+        matched_brands = []
+        unknown_brands = []
+        for bt in brand_tokens:
+            b_obj = brands_map.get(bt.lower())
+            if b_obj and b_obj not in matched_brands:
+                matched_brands.append(b_obj)
+            elif not b_obj:
+                unknown_brands.append(bt)
+        if not matched_brands or unknown_brands:
+            bad = ', '.join(unknown_brands) if unknown_brands else brand_raw
+            errors.append(f'Fila {row_num}: marca "{bad}" no reconocida.')
             continue
+        brand = matched_brands[0]
 
         cat_raw = str(get_cell(raw_row, 'categoria', '')).strip()
         category = cats_map.get(cat_raw.lower())
@@ -950,6 +974,13 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
         oem_code = str(get_cell(raw_row, 'codigo_oem', '')).strip()
         alt_oem_codes = str(get_cell(raw_row, 'codigo_oem_alternativos', '')).strip()
         subtitle = str(get_cell(raw_row, 'compatibilidad', '')).strip() or 'Universal / Consultar'
+        compatible_vehicles = str(get_cell(raw_row, 'vehiculos_compatibles', '')).strip()
+        if oem_code and not compatible_vehicles:
+            fit = lookup_oem_compatibility(oem_code, part_name=name)
+            if fit.get('found') and fit.get('compatible_vehicles'):
+                compatible_vehicles = fit['compatible_vehicles']
+                if not alt_oem_codes and fit.get('alt_oem_codes'):
+                    alt_oem_codes = fit['alt_oem_codes']
         location = str(get_cell(raw_row, 'ubicacion', '')).strip()
         is_active = _parse_bool(get_cell(raw_row, 'publicado', 'SI'))
 
@@ -962,7 +993,9 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
                 'alt_oem_codes': alt_oem_codes,
                 'name': name,
                 'subtitle': subtitle,
+                'compatible_vehicles': compatible_vehicles,
                 'brand': brand,
+                'brands_list': matched_brands,
                 'category': category,
                 'tier': tier,
                 'cost_usd': cost_usd,
@@ -1009,6 +1042,7 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
                 existing.alt_oem_codes = entry['alt_oem_codes']
                 existing.name = entry['name']
                 existing.subtitle = entry['subtitle']
+                existing.compatible_vehicles = entry['compatible_vehicles']
                 existing.brand = entry['brand']
                 existing.category = entry['category']
                 existing.tier = entry['tier']
@@ -1019,6 +1053,8 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
                 existing.is_active = entry['is_active']
                 existing.stock_quantity = new_stock
                 existing.save()
+                existing.compatible_brands.set(entry['brands_list'])
+                remember_product_fitment(existing)
 
                 if new_stock != prev_stock:
                     delta = new_stock - prev_stock
@@ -1047,6 +1083,7 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
                     alt_oem_codes=entry['alt_oem_codes'],
                     name=entry['name'],
                     subtitle=entry['subtitle'],
+                    compatible_vehicles=entry['compatible_vehicles'],
                     brand=entry['brand'],
                     category=entry['category'],
                     tier=entry['tier'],
@@ -1058,6 +1095,8 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
                     is_active=entry['is_active'],
                 )
                 prod.save()
+                prod.compatible_brands.set(entry['brands_list'])
+                remember_product_fitment(prod)
                 if prod.stock_quantity > 0:
                     InventoryMovement.objects.create(
                         product=prod,
@@ -1103,7 +1142,11 @@ def build_inventory_pdf(
     subtle_bg = colors.HexColor('#F8FAFC')
     silver = colors.HexColor('#C0C5CE')
 
-    products = list(products_qs.select_related('brand', 'category', 'owner').order_by('reference'))
+    products = list(
+        products_qs.select_related('brand', 'category', 'owner')
+        .prefetch_related('compatible_brands')
+        .order_by('reference')
+    )
     total_units = sum(p.stock_quantity for p in products)
     total_cost_val = sum((p.cost_usd * p.stock_quantity for p in products), Decimal('0.00'))
     total_retail_val = sum((p.price_usd * p.stock_quantity for p in products), Decimal('0.00'))

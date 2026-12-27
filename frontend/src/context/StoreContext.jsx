@@ -13,6 +13,7 @@ import { StoreContext } from './useStore'
 
 const CART_STORAGE_KEY = 'northline_cart_v1'
 const PENDING_ORDER_STORAGE_KEY = 'northline_pending_order_v1'
+const PRICE_MODE_STORAGE_KEY = 'northline_price_mode_v1'
 const USER_STORAGE_KEY = 'northline_user_v1'
 const TOKEN_STORAGE_KEY = 'northline_token_v1'
 
@@ -63,6 +64,10 @@ export function StoreProvider({ children }) {
   )
   const [orderResolutionNotice, setOrderResolutionNotice] = useState(null)
   const [isCartOpen, setIsCartOpen] = useState(false)
+  const [priceMode, setPriceMode] = useState(() => {
+    const saved = readStorage(PRICE_MODE_STORAGE_KEY, 'REF_BCV')
+    return saved === 'USD' ? 'USD' : 'REF_BCV'
+  })
 
   const isCartPaused = Boolean(
     pendingOrder && pendingOrder.status === 'PENDING',
@@ -226,6 +231,17 @@ export function StoreProvider({ children }) {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem(
+        PRICE_MODE_STORAGE_KEY,
+        JSON.stringify(priceMode),
+      )
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [priceMode])
+
+  useEffect(() => {
+    try {
       window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems))
     } catch {
       // Ignore storage quota errors
@@ -280,11 +296,19 @@ export function StoreProvider({ children }) {
     }
     setOrderResolutionNotice(null)
     setCartItems((prev) => {
+      const streetVal = Number(product.streetPriceUsd ?? product.priceUsd)
+      const refBcvVal = Number(product.refBcvPriceUsd ?? product.priceUsd)
       const existing = prev.find((item) => item.id === product.id)
       if (existing) {
         return prev.map((item) =>
           item.id === product.id
-            ? { ...item, quantity: item.quantity + quantity }
+            ? {
+                ...item,
+                priceUsd: product.priceUsd,
+                streetPriceUsd: streetVal,
+                refBcvPriceUsd: refBcvVal,
+                quantity: item.quantity + quantity,
+              }
             : item,
         )
       }
@@ -297,6 +321,8 @@ export function StoreProvider({ children }) {
           brand: product.brand,
           tier: product.tier,
           priceUsd: product.priceUsd,
+          streetPriceUsd: streetVal,
+          refBcvPriceUsd: refBcvVal,
           image: product.image,
           quantity,
         },
@@ -441,6 +467,16 @@ export function StoreProvider({ children }) {
     [cartItems],
   )
 
+  const cartStreetSubtotal = useMemo(
+    () =>
+      cartItems.reduce(
+        (sum, item) =>
+          sum + Number(item.streetPriceUsd ?? item.priceUsd) * item.quantity,
+        0,
+      ),
+    [cartItems],
+  )
+
   const checkoutWhatsAppOrder = async (shippingData = null) => {
     try {
       const res = await apiCheckoutOrder({
@@ -506,12 +542,15 @@ export function StoreProvider({ children }) {
     catalogCategories,
     catalogProducts,
     storeRate,
+    priceMode,
+    setPriceMode,
     catalogLoading,
     apiConnected,
     refreshCatalog,
     cartItems,
     cartCount,
     cartSubtotal,
+    cartStreetSubtotal,
     pendingOrder,
     isCartPaused,
     orderResolutionNotice,
