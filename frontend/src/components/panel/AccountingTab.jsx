@@ -10,6 +10,7 @@ import {
   openPrintableFinancialStatement,
   syncBcvRateNow,
   updateExchangeRateConfig,
+  userHasAnyRole,
 } from '../../services/adminService'
 import { applyBcvGap, calculatePriceBreakdown, formatBs } from '../../services/catalogService'
 
@@ -54,7 +55,7 @@ export default function AccountingTab({ token, user, onRateChanged }) {
     apply_igtf: false,
   })
 
-  const canDoEquity = user.role === 'OWNER' || user.role === 'DEV'
+  const canDoEquity = userHasAnyRole(user, ['OWNER', 'DEV'])
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -227,7 +228,7 @@ export default function AccountingTab({ token, user, onRateChanged }) {
         sync_now: false,
       })
       setFeedback(
-        `Parámetros actualizados: Brecha Calle/BCV ${valStr}% · IGTF Divisas ${igtfStr}%.`,
+        `Parámetros actualizados: Brecha Divisa/BCV ${valStr}% · IGTF Divisas ${igtfStr}%.`,
       )
       await loadData()
       onRateChanged?.()
@@ -336,7 +337,7 @@ export default function AccountingTab({ token, user, onRateChanged }) {
               <strong className="font-display text-sm text-[#C8102E]">
                 1 USD = {summary.exchange_rate_ves_per_usd} Bs.
               </strong>{' '}
-              ({summary.exchange_rate_source_label || 'BCV'}) · Brecha Calle/BCV:{' '}
+              ({summary.exchange_rate_source_label || 'BCV'}) · Brecha Divisa/BCV:{' '}
               <strong className="text-[#0B1F3A]">
                 +{rateConfig.bcv_gap_percent ?? summary.bcv_gap_percent ?? '0.00'}%
               </strong>{' '}
@@ -437,7 +438,7 @@ export default function AccountingTab({ token, user, onRateChanged }) {
           </button>
         </form>
 
-        {/* Brecha Manual Dólar de la Calle vs BCV */}
+        {/* Brecha Manual Pago Divisa vs BCV */}
         {(() => {
           const previewGap = Math.max(0, Number(gapPercentInput) || 0)
           const sampleRefBcv = applyBcvGap(100, previewGap)
@@ -454,7 +455,7 @@ export default function AccountingTab({ token, user, onRateChanged }) {
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-end">
                 <div className="lg:col-span-3">
                   <label className="mb-1 block text-xs font-semibold text-[#0B1F3A]">
-                    Brecha Dólar Calle vs BCV (%)
+                    Brecha Pago Divisa vs BCV (%)
                   </label>
                   <input
                     type="number"
@@ -485,13 +486,14 @@ export default function AccountingTab({ token, user, onRateChanged }) {
                 <div className="lg:col-span-5">
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     En <strong>Excel e Inventario</strong> cargas el precio en{' '}
-                    <strong>USD (Dólar calle)</strong>. La tienda suma{' '}
+                    <strong>USD (Pago Divisa)</strong>. La tienda suma{' '}
                     <strong>+{previewGap.toFixed(2)}%</strong> para{' '}
                     <strong>$ REF BCV</strong> + IVA {samplePricing.ivaPercent}% y en
-                    pagos en divisa se aplica <strong>{Number(igtfRateInput || 0).toFixed(2)}% IGTF</strong>.
+                    pagos en divisa se aplica IVA +{' '}
+                    <strong>{Number(igtfRateInput || 0).toFixed(2)}% IGTF</strong>.
                   </p>
                   <p className="mt-1 font-mono text-[11px] text-[#0B1F3A]">
-                    $100 Calle →{' '}
+                    $100 Divisa →{' '}
                     <strong>${sampleRefBcv.toFixed(2)} REF BCV</strong> → c/IVA:{' '}
                     <strong className="text-[#C8102E]">
                       ${samplePricing.totalWithIvaUsd.toFixed(2)}

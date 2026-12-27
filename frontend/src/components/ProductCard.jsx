@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useStore } from '../context/useStore'
 import {
+  calculateDivisaBreakdown,
   calculatePriceBreakdown,
   formatBs,
   formatUSD,
@@ -35,8 +36,11 @@ export default function ProductCard({ product }) {
     brandsList.length > 2
       ? `${brandsList.slice(0, 2).join(' · ')} +${brandsList.length - 2}`
       : brandsList.join(' · ')
-  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
-  const streetWithIgtf = Math.round(streetBaseUsd * (1 + igtfPct / 100) * 100) / 100
+  const divisa = calculateDivisaBreakdown(
+    streetBaseUsd,
+    storeRate?.iva_rate_percent,
+    storeRate?.igtf_rate_percent,
+  )
 
   const handleAdd = () => {
     if (!addToCart(product, 1)) return
@@ -110,18 +114,18 @@ export default function ProductCard({ product }) {
             <>
               <div className="flex items-baseline justify-between">
                 <span className="font-display text-lg font-bold text-[#0B1F3A]">
-                  {formatUSD(streetBaseUsd, 'USD')}
+                  {formatUSD(divisa.baseUsd, 'USD')}
                 </span>
                 <span className="text-[11px] font-medium text-emerald-700">
-                  Disponible
+                  Pago Divisa
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                Divisa (+{igtfPct.toFixed(0)}% IGTF:{' '}
+                + IVA ({divisa.ivaPercent}%): ${divisa.subtotalWithIvaUsd.toFixed(2)} · +IGTF{' '}
+                {divisa.igtfPercent.toFixed(0)}%:{' '}
                 <strong className="text-[#0B1F3A]">
-                  ${streetWithIgtf.toFixed(2)}
+                  ${divisa.totalWithIvaAndIgtfUsd.toFixed(2)} USD
                 </strong>
-                ) · REF BCV: ${pricing.totalWithIvaUsd.toFixed(2)}
               </p>
             </>
           ) : (

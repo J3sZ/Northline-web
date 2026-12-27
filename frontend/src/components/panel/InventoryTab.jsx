@@ -58,6 +58,7 @@ const EMPTY_PRODUCT = {
   warehouse_location: '',
   image_url: '',
   clear_image: false,
+  featured_rank: 50,
   is_active: true,
   owner: '',
 }
@@ -277,6 +278,7 @@ export default function InventoryTab({
       warehouse_location: prod.warehouse_location || '',
       image_url: prod.image_url || '',
       clear_image: false,
+      featured_rank: prod.featured_rank ?? 50,
       is_active: Boolean(prod.is_active),
       owner: prod.owner || '',
     })
@@ -736,7 +738,7 @@ export default function InventoryTab({
                   <th className="px-4 py-3 font-semibold">Repuesto</th>
                   <th className="px-4 py-3 font-semibold">Marca / Cat.</th>
                   <th className="px-4 py-3 font-semibold">Costo USD</th>
-                  <th className="px-4 py-3 font-semibold">Precio USD (Calle)</th>
+                  <th className="px-4 py-3 font-semibold">Precio Pago Divisa (USD)</th>
                   <th className="px-4 py-3 font-semibold">Stock</th>
                   <th className="px-4 py-3 font-semibold">Ubicación</th>
                   <th className="px-4 py-3 font-semibold text-right">Acciones</th>
@@ -1032,7 +1034,7 @@ export default function InventoryTab({
                     ? 'Registrar Nuevo Repuesto'
                     : `Editar ${editingProduct.reference}`}
                 </h3>
-                {user.role === 'SOCIO' && user.partner_code && (
+                {!isManagement && user.partner_code && (
                   <p className="text-xs text-[#C0C5CE]">
                     Tu código ({user.partner_code}-) se antepondrá
                     automáticamente al SKU.
@@ -1327,7 +1329,7 @@ export default function InventoryTab({
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#0B1F3A]">
-                  Precio de venta en USD (Dólar calle) *
+                  Precio base Pago Divisa (USD) *
                 </label>
                 <input
                   type="number"
@@ -1475,24 +1477,37 @@ export default function InventoryTab({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 sm:col-span-2">
-                <input
-                  id="prod-active"
-                  type="checkbox"
-                  checked={productForm.is_active}
-                  onChange={(e) =>
-                    setProductForm((p) => ({
-                      ...p,
-                      is_active: e.target.checked,
-                    }))
-                  }
-                  className="h-4 w-4 accent-[#C8102E]"
-                />
-                <label
-                  htmlFor="prod-active"
-                  className="text-xs font-semibold text-[#0B1F3A]"
-                >
-                  Publicado en la tienda online
+              <div className="flex flex-wrap items-center gap-6 sm:col-span-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0B1F3A]">
+                  <input
+                    id="prod-active"
+                    type="checkbox"
+                    checked={productForm.is_active}
+                    onChange={(e) =>
+                      setProductForm((p) => ({
+                        ...p,
+                        is_active: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 accent-[#C8102E]"
+                  />
+                  <span>Publicado en la tienda online</span>
+                </label>
+
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0B1F3A]">
+                  <input
+                    id="prod-featured"
+                    type="checkbox"
+                    checked={Number(productForm.featured_rank || 0) >= 80}
+                    onChange={(e) =>
+                      setProductForm((p) => ({
+                        ...p,
+                        featured_rank: e.target.checked ? 100 : 50,
+                      }))
+                    }
+                    className="h-4 w-4 accent-[#C8102E]"
+                  />
+                  <span>Destacar en Productos Destacados (Inicio)</span>
                 </label>
               </div>
 
@@ -1691,7 +1706,7 @@ export default function InventoryTab({
                     )}
                     <div>
                       <span className="text-[10px] text-slate-500 uppercase">
-                        USD (Calle)
+                        Pago Divisa (USD)
                       </span>
                       <p className="font-mono text-sm font-bold text-slate-700">
                         ${detailProduct.price_usd}

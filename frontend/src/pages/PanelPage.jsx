@@ -1,6 +1,7 @@
 import {
   BarChart3,
   BookOpen,
+  Bot,
   FileText,
   Layers,
   Lock,
@@ -11,6 +12,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import AccountingTab from '../components/panel/AccountingTab'
+import BotsTab from '../components/panel/BotsTab'
 import InventoryTab from '../components/panel/InventoryTab'
 import OverviewTab from '../components/panel/OverviewTab'
 import ReportsTab from '../components/panel/ReportsTab'
@@ -20,8 +22,9 @@ import UsersTab from '../components/panel/UsersTab'
 import { useStore } from '../context/useStore'
 import {
   fetchPanelOverview,
-  MANAGEMENT_ROLES,
-  PANEL_ALLOWED_ROLES,
+  getUserRoles,
+  userCanAccessPanel,
+  userIsManagement,
 } from '../services/adminService'
 
 export default function PanelPage() {
@@ -36,26 +39,24 @@ export default function PanelPage() {
   const [activeTab, setActiveTab] = useState('overview')
   const [overviewData, setOverviewData] = useState(null)
 
-  const hasAccess = Boolean(
-    user && authToken && PANEL_ALLOWED_ROLES.has(user.role),
-  )
-  const isManagement = Boolean(user && MANAGEMENT_ROLES.has(user.role))
-  const userRole = user?.role
+  const hasAccess = Boolean(user && authToken && userCanAccessPanel(user))
+  const isManagement = Boolean(user && userIsManagement(user))
+  const rolesKey = getUserRoles(user).join(',')
 
   const loadOverview = useCallback(async () => {
-    if (!hasAccess || !userRole) return
+    if (!hasAccess || !user) return
     try {
-      const res = await fetchPanelOverview(authToken, userRole)
+      const res = await fetchPanelOverview(authToken, user)
       setOverviewData(res)
     } catch {
       // Manejado en subcomponentes
     }
-  }, [hasAccess, authToken, userRole])
+  }, [hasAccess, authToken, user])
 
   useEffect(() => {
-    if (!hasAccess || !userRole) return undefined
+    if (!hasAccess || !user) return undefined
     let active = true
-    fetchPanelOverview(authToken, userRole)
+    fetchPanelOverview(authToken, user)
       .then((res) => {
         if (active) setOverviewData(res)
       })
@@ -63,7 +64,7 @@ export default function PanelPage() {
     return () => {
       active = false
     }
-  }, [hasAccess, authToken, userRole])
+  }, [hasAccess, authToken, user, rolesKey])
 
   if (!hasAccess) {
     return (
@@ -121,12 +122,17 @@ export default function PanelPage() {
       ? [{ id: 'accounting', label: 'Contabilidad', icon: BookOpen }]
       : []),
     { id: 'reports', label: 'Reportes PDF', icon: FileText },
+    { id: 'bots', label: 'Bot WhatsApp y Alertas', icon: Bot },
     ...(isManagement
       ? [{ id: 'users', label: 'Usuarios y Roles', icon: Users }]
       : []),
   ]
 
   const safeTab = tabs.some((t) => t.id === activeTab) ? activeTab : 'overview'
+  const roleBadges =
+    Array.isArray(user.role_labels) && user.role_labels.length > 0
+      ? user.role_labels
+      : [user.role_label || user.role]
 
   return (
     <div className="min-h-[calc(100vh-140px)] bg-[#F8FAFC] pb-12">
@@ -135,9 +141,14 @@ export default function PanelPage() {
         <div className="mx-auto flex max-w-[1360px] flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-[#C8102E] px-2 py-0.5 text-[11px] font-bold uppercase">
-                {user.role_label || user.role}
-              </span>
+              {roleBadges.map((lbl) => (
+                <span
+                  key={lbl}
+                  className="rounded bg-[#C8102E] px-2 py-0.5 text-[11px] font-bold uppercase"
+                >
+                  {lbl}
+                </span>
+              ))}
               {user.partner_code && (
                 <span className="rounded border border-[#C0C5CE]/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#C0C5CE]">
                   Código SKU: {user.partner_code}
@@ -239,6 +250,13 @@ export default function PanelPage() {
         )}
         {safeTab === 'reports' && (
           <ReportsTab
+            token={authToken}
+            user={user}
+            isManagement={isManagement}
+          />
+        )}
+        {safeTab === 'bots' && (
+          <BotsTab
             token={authToken}
             user={user}
             isManagement={isManagement}

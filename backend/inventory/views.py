@@ -111,14 +111,14 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         user = self.request.user
-        if user.is_authenticated and user.role == User.Role.CAJERO and not user.is_superuser:
+        if user.is_authenticated and user.is_cashier_only:
             return ProductCashierSerializer
         return ProductInventorySerializer
 
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        if user.is_authenticated and user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_authenticated and user.is_restricted_socio:
             qs = qs.filter(owner=user)
         else:
             owner_id = self.request.query_params.get('owner')
@@ -153,7 +153,7 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         user = self.request.user
-        if user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_restricted_socio:
             serializer.save(owner=user)
         else:
             serializer.save()
@@ -187,8 +187,7 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
         try:
             product = Product.objects.get(pk=data['product_id'])
             if (
-                request.user.role == User.Role.SOCIO
-                and not request.user.is_superuser
+                request.user.is_restricted_socio
                 and product.owner_id != request.user.id
             ):
                 return Response(
@@ -215,11 +214,7 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='excel-template')
     def excel_template(self, request):
         user = request.user
-        is_management = user.is_superuser or user.role in {
-            User.Role.ADMINISTRADOR,
-            User.Role.OWNER,
-            User.Role.DEV,
-        }
+        is_management = user.is_management
         with_data = request.query_params.get('with_data', 'false').lower() in {'1', 'true', 'yes'}
         existing = self.get_queryset() if with_data else None
         xls_bytes = build_inventory_excel_template(
@@ -237,7 +232,7 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='import-excel')
     def import_excel(self, request):
-        if request.user.role == User.Role.CAJERO and not request.user.is_superuser:
+        if request.user.is_cashier_only:
             return Response(
                 {'detail': 'El rol Cajero no puede importar inventario.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -261,8 +256,8 @@ class ProductInventoryViewSet(viewsets.ModelViewSet):
     def export_pdf(self, request):
         user = request.user
         qs = self.get_queryset()
-        include_costs = user.is_superuser or user.role != User.Role.CAJERO
-        if user.role == User.Role.SOCIO and not user.is_superuser:
+        include_costs = not user.is_cashier_only
+        if user.is_restricted_socio:
             subtitle = f'Socio: {user.display_name} · Código SKU: {user.partner_code or "S/C"}'
         else:
             subtitle = 'Inventario General de Repuestos'
@@ -285,7 +280,7 @@ class InventoryMovementViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        if user.is_authenticated and user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_authenticated and user.is_restricted_socio:
             qs = qs.filter(product__owner=user)
         product_id = self.request.query_params.get('product')
         if product_id:
@@ -339,7 +334,7 @@ class InventoryValuationView(APIView):
     def get(self, request):
         user = request.user
         products = Product.objects.filter(is_active=True)
-        if user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_restricted_socio:
             products = products.filter(owner=user)
         total_units = products.aggregate(u=Sum('stock_quantity'))['u'] or 0
         low_stock_count = products.filter(stock_quantity__lte=F('min_stock_alert')).count()
@@ -352,7 +347,7 @@ class InventoryValuationView(APIView):
             'low_stock_alerts': low_stock_count,
             'retail_valuation_usd': str(retail_value),
         }
-        if user.role != User.Role.CAJERO or user.is_superuser:
+        if not user.is_cashier_only:
             cost_value = sum(
                 (p.cost_usd * p.stock_quantity for p in products), Decimal('0.00')
             )

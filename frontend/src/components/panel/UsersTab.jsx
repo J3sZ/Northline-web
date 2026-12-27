@@ -3,16 +3,19 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   createManagedUser,
   fetchManagedUsers,
+  getUserRoles,
   updateManagedUser,
+  userHasAnyRole,
+  userHasRole,
 } from '../../services/adminService'
 
 const ALL_ROLES = [
-  ['CLIENTE', 'Cliente'],
-  ['CAJERO', 'Cajero'],
-  ['SOCIO', 'Socio'],
-  ['ADMINISTRADOR', 'Administrador'],
-  ['OWNER', 'Owner'],
   ['DEV', 'Desarrollador'],
+  ['OWNER', 'Owner'],
+  ['ADMINISTRADOR', 'Administrador'],
+  ['SOCIO', 'Socio'],
+  ['CAJERO', 'Cajero'],
+  ['CLIENTE', 'Cliente'],
 ]
 
 export default function UsersTab({ token, user }) {
@@ -28,7 +31,7 @@ export default function UsersTab({ token, user }) {
     email: '',
     first_name: '',
     last_name: '',
-    role: 'CLIENTE',
+    roles: ['CLIENTE'],
     partner_code: '',
     phone_whatsapp: '',
     equity_percentage: '0.00',
@@ -36,9 +39,12 @@ export default function UsersTab({ token, user }) {
     is_active: true,
   })
 
+  const actorIsDev = userHasRole(user, 'DEV')
+  const actorIsOwner = userHasRole(user, 'OWNER')
+
   const assignableRoles = ALL_ROLES.filter(([code]) => {
-    if (user.role === 'DEV') return true
-    if (user.role === 'OWNER') return code !== 'DEV'
+    if (actorIsDev) return true
+    if (actorIsOwner) return code !== 'DEV'
     return code === 'CLIENTE' || code === 'CAJERO'
   })
 
@@ -79,7 +85,7 @@ export default function UsersTab({ token, user }) {
       email: '',
       first_name: '',
       last_name: '',
-      role: 'CLIENTE',
+      roles: ['CLIENTE'],
       partner_code: '',
       phone_whatsapp: '',
       equity_percentage: '0.00',
@@ -90,12 +96,13 @@ export default function UsersTab({ token, user }) {
 
   const openEdit = (target) => {
     setEditing(target)
+    const initialRoles = getUserRoles(target)
     setForm({
       username: target.username || '',
       email: target.email || '',
       first_name: target.first_name || '',
       last_name: target.last_name || '',
-      role: target.role || 'CLIENTE',
+      roles: initialRoles.length > 0 ? initialRoles : ['CLIENTE'],
       partner_code: target.partner_code || '',
       phone_whatsapp: target.phone_whatsapp || '',
       equity_percentage: target.equity_percentage || '0.00',
@@ -104,21 +111,58 @@ export default function UsersTab({ token, user }) {
     })
   }
 
+  const toggleFormRole = (roleCode) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.roles) ? prev.roles : []
+      let next
+      if (current.includes(roleCode)) {
+        next = current.filter((r) => r !== roleCode)
+      } else if (roleCode === 'CLIENTE') {
+        next = ['CLIENTE']
+      } else {
+        next = [...current.filter((r) => r !== 'CLIENTE'), roleCode]
+      }
+      if (next.length === 0) next = ['CLIENTE']
+      const keepsCode = next.includes('SOCIO') || next.includes('OWNER')
+      return {
+        ...prev,
+        roles: next,
+        partner_code: keepsCode ? prev.partner_code : '',
+      }
+    })
+  }
+
+  const selectedHasCodeRole =
+    form.roles.includes('SOCIO') || form.roles.includes('OWNER')
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
     setFeedback('')
+    if (!form.roles || form.roles.length === 0) {
+      setError('Selecciona al menos un rol para el usuario.')
+      return
+    }
     try {
-      const canHaveCode = form.role === 'SOCIO' || form.role === 'OWNER'
-      const payload = { ...form }
+      const payload = {
+        ...form,
+        role: form.roles[0],
+        roles: form.roles,
+      }
       if (!payload.password) delete payload.password
-      if (!canHaveCode || !payload.partner_code) payload.partner_code = null
+      if (!selectedHasCodeRole || !payload.partner_code) {
+        payload.partner_code = null
+      }
       if (editing === 'new') {
         const created = await createManagedUser(token, payload)
-        setFeedback(`Usuario ${created.email} (${created.role_label}) creado.`)
+        setFeedback(
+          `Usuario ${created.email} (${created.roles_display || created.role_label}) creado.`,
+        )
       } else {
         const updated = await updateManagedUser(token, editing.id, payload)
-        setFeedback(`Usuario ${updated.email} actualizado.`)
+        setFeedback(
+          `Usuario ${updated.email} actualizado (${updated.roles_display || updated.role_label}).`,
+        )
       }
       setEditing(null)
       await loadUsers()
@@ -141,18 +185,23 @@ export default function UsersTab({ token, user }) {
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#C0C5CE]/80 bg-white p-3.5">
-        <select
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value)}
-          className="rounded-md border border-[#C0C5CE] bg-white px-3 py-2 text-xs font-semibold text-[#0B1F3A]"
-        >
-          <option value="">Todos los roles visibles</option>
-          {ALL_ROLES.map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="rounded-md border border-[#C0C5CE] bg-white px-3 py-2 text-xs font-semibold text-[#0B1F3A]"
+          >
+            <option value="">Todos los roles visibles</option>
+            {ALL_ROLES.map(([code, label]) => (
+              <option key={code} value={code}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <span className="text-[11px] text-slate-500">
+            Puedes asignar múltiples roles por cuenta (ej. Owner + Desarrollador).
+          </span>
+        </div>
 
         <button
           type="button"
@@ -170,8 +219,8 @@ export default function UsersTab({ token, user }) {
             <tr>
               <th className="px-4 py-3 font-semibold">Usuario / Correo</th>
               <th className="px-4 py-3 font-semibold">Nombre</th>
-              <th className="px-4 py-3 font-semibold">Rol</th>
-              <th className="px-4 py-3 font-semibold">Código Socio</th>
+              <th className="px-4 py-3 font-semibold">Roles asignados</th>
+              <th className="px-4 py-3 font-semibold">Código SKU</th>
               <th className="px-4 py-3 font-semibold">WhatsApp</th>
               <th className="px-4 py-3 font-semibold">Estado</th>
               <th className="px-4 py-3 text-right font-semibold">Acción</th>
@@ -185,49 +234,67 @@ export default function UsersTab({ token, user }) {
                 </td>
               </tr>
             ) : (
-              users.map((u) => (
-                <tr key={u.id} className="hover:bg-[#F8FAFC]">
-                  <td className="px-4 py-3">
-                    <div className="font-semibold text-[#0B1F3A]">{u.email}</div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      @{u.username}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">{u.name}</td>
-                  <td className="px-4 py-3">
-                    <span className="rounded bg-[#0B1F3A]/10 px-2 py-0.5 font-bold text-[#0B1F3A]">
-                      {u.role_label}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-mono font-bold text-[#C8102E]">
-                    {u.partner_code || '-'}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">
-                    {u.phone_whatsapp || '-'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`rounded px-2 py-0.5 font-bold ${
-                        u.is_active
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-red-50 text-[#C8102E]'
-                      }`}
-                    >
-                      {u.is_active ? 'Activo' : 'Inactivo'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(u)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#C0C5CE] px-2.5 py-1 font-semibold text-[#0B1F3A] hover:bg-white"
-                    >
-                      <Edit3 className="h-3 w-3" />
-                      <span>Editar</span>
-                    </button>
-                  </td>
-                </tr>
-              ))
+              users.map((u) => {
+                const labels =
+                  Array.isArray(u.role_labels) && u.role_labels.length > 0
+                    ? u.role_labels
+                    : [u.role_label || u.role]
+                const canSelfEdit = userHasAnyRole(user, ['DEV', 'OWNER', 'ADMINISTRADOR'])
+                return (
+                  <tr key={u.id} className="hover:bg-[#F8FAFC]">
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#0B1F3A]">
+                        {u.email}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500">
+                        @{u.username}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">{u.name}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {labels.map((lbl) => (
+                          <span
+                            key={lbl}
+                            className="rounded bg-[#0B1F3A]/10 px-2 py-0.5 font-bold text-[#0B1F3A]"
+                          >
+                            {lbl}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono font-bold text-[#C8102E]">
+                      {u.partner_code || '-'}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {u.phone_whatsapp || '-'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`rounded px-2 py-0.5 font-bold ${
+                          u.is_active
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-red-50 text-[#C8102E]'
+                        }`}
+                      >
+                        {u.is_active ? 'Activo' : 'Inactivo'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {canSelfEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(u)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#C0C5CE] px-2.5 py-1 font-semibold text-[#0B1F3A] hover:bg-white"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          <span>Editar</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })
             )}
           </tbody>
         </table>
@@ -241,7 +308,7 @@ export default function UsersTab({ token, user }) {
           />
           <form
             onSubmit={handleSubmit}
-            className="relative z-10 w-full max-w-lg space-y-3.5 rounded-lg border border-[#C0C5CE] bg-white p-5"
+            className="relative z-10 max-h-[90vh] w-full max-w-lg space-y-3.5 overflow-y-auto rounded-lg border border-[#C0C5CE] bg-white p-5"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-sm font-bold text-[#0B1F3A]">
@@ -298,40 +365,48 @@ export default function UsersTab({ token, user }) {
                 className="rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
               />
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Rol *</label>
-                <select
-                  value={form.role}
-                  onChange={(e) => {
-                    const nextRole = e.target.value
-                    setForm((f) => ({
-                      ...f,
-                      role: nextRole,
-                      partner_code:
-                        nextRole === 'SOCIO' || nextRole === 'OWNER'
-                          ? f.partner_code
-                          : '',
-                    }))
-                  }}
-                  className="w-full rounded-md border border-[#C0C5CE] bg-white px-3 py-2 text-sm"
-                >
-                  {assignableRoles.map(([code, label]) => (
-                    <option key={code} value={code}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-semibold text-[#0B1F3A]">
+                  Roles asignados *{' '}
+                  <span className="font-normal text-slate-500">
+                    (puedes marcar uno o varios)
+                  </span>
+                </label>
+                <div className="grid grid-cols-2 gap-2 rounded-md border border-[#C0C5CE] bg-[#F8FAFC] p-2.5 sm:grid-cols-3">
+                  {assignableRoles.map(([code, label]) => {
+                    const checked = form.roles.includes(code)
+                    return (
+                      <label
+                        key={code}
+                        className={`flex cursor-pointer items-center gap-2 rounded border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                          checked
+                            ? 'border-[#0B1F3A] bg-white text-[#0B1F3A]'
+                            : 'border-transparent text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleFormRole(code)}
+                          className="h-3.5 w-3.5 accent-[#C8102E]"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    )
+                  })}
+                </div>
               </div>
 
-              {form.role === 'SOCIO' || form.role === 'OWNER' ? (
+              {selectedHasCodeRole ? (
                 <div>
                   <label className="mb-1 block text-xs font-semibold">
-                    Código {form.role === 'OWNER' ? 'Owner' : 'Socio'} (SKU)
+                    Código{' '}
+                    {form.roles.includes('OWNER') ? 'Owner' : 'Socio'} (SKU)
                   </label>
                   <input
                     type="text"
                     placeholder={
-                      form.role === 'OWNER'
+                      form.roles.includes('OWNER')
                         ? 'Ej. OW01 (auto si vacío)'
                         : 'Ej. S01 (auto si vacío)'
                     }
@@ -356,31 +431,38 @@ export default function UsersTab({ token, user }) {
                 </div>
               )}
 
-              <input
-                type="text"
-                placeholder="WhatsApp (+58...)"
-                value={form.phone_whatsapp}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, phone_whatsapp: e.target.value }))
-                }
-                className="rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
-              />
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  WhatsApp (Bot y alertas)
+                </label>
+                <input
+                  type="text"
+                  placeholder="+58424..."
+                  value={form.phone_whatsapp}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, phone_whatsapp: e.target.value }))
+                  }
+                  className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
+                />
+              </div>
 
-              <input
-                type="password"
-                minLength={6}
-                required={editing === 'new'}
-                placeholder={
-                  editing === 'new'
-                    ? 'Contraseña * (mín. 6)'
-                    : 'Nueva contraseña (opcional)'
-                }
-                value={form.password}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, password: e.target.value }))
-                }
-                className="rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
-              />
+              <div className="sm:col-span-2">
+                <input
+                  type="password"
+                  minLength={6}
+                  required={editing === 'new'}
+                  placeholder={
+                    editing === 'new'
+                      ? 'Contraseña * (mín. 6)'
+                      : 'Nueva contraseña (deja en blanco para mantener actual)'
+                  }
+                  value={form.password}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, password: e.target.value }))
+                  }
+                  className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
+                />
+              </div>
             </div>
 
             <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0B1F3A]">

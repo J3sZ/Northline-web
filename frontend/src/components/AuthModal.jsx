@@ -2,7 +2,7 @@ import { Lock, Mail, Phone, User, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../context/useStore'
-import { PANEL_ALLOWED_ROLES } from '../services/adminService'
+import { userCanAccessPanel } from '../services/adminService'
 
 export default function AuthModal() {
   const navigate = useNavigate()
@@ -54,7 +54,7 @@ export default function AuthModal() {
       setError(result.error)
       return
     }
-    if (result.user && PANEL_ALLOWED_ROLES.has(result.user.role)) {
+    if (result.user && userCanAccessPanel(result.user)) {
       navigate('/panel')
     }
   }

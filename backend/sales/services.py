@@ -7,6 +7,7 @@ from accounting.models import AccountCategory, FinancialAccount, LedgerEntry
 from accounting.services import (
     IGTF_COLLECTED_CATEGORY_CODE,
     calculate_igtf_amount,
+    calculate_iva_and_ves,
     compute_usd_equivalent,
     create_ledger_entry,
     get_active_exchange_rate,
@@ -166,10 +167,11 @@ def confirm_sale_payment(
                 'No existe ninguna cuenta financiera activa para registrar el ingreso.'
             )
         rate = get_active_exchange_rate()
+        iva_calc = calculate_iva_and_ves(locked_sale.total_usd, rate=rate)
         amount_orig = (
-            locked_sale.total_usd
+            iva_calc['total_with_iva_usd']
             if default_account.currency == FinancialAccount.Currency.USD
-            else (locked_sale.total_usd * rate).quantize(Decimal('0.01'))
+            else iva_calc['total_with_iva_ves']
         )
         payments_data = [
             {

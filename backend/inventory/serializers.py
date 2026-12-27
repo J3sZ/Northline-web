@@ -209,7 +209,7 @@ class ProductInventorySerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         request = self.context.get('request')
         user = getattr(request, 'user', None)
-        if user and user.is_authenticated and user.role == 'SOCIO' and not user.is_superuser:
+        if user and user.is_authenticated and user.is_restricted_socio:
             attrs['owner'] = user
         return attrs
 

@@ -51,7 +51,7 @@ class ExchangeRate(models.Model):
 
 
 class AccountingConfig(models.Model):
-    """Configuración global de tasa BCV automática, brecha dólar calle y IVA."""
+    """Configuración global de tasa BCV automática, brecha pago divisa e IVA."""
 
     auto_sync_bcv = models.BooleanField('Actualización automática BCV', default=False)
     iva_rate_percent = models.DecimalField(
@@ -62,7 +62,7 @@ class AccountingConfig(models.Model):
         validators=[MinValueValidator(Decimal('0.00'))],
     )
     bcv_gap_percent = models.DecimalField(
-        'Brecha dólar calle vs BCV (%)',
+        'Brecha pago divisa vs BCV (%)',
         max_digits=6,
         decimal_places=2,
         default=Decimal('0.00'),

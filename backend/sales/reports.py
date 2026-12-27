@@ -32,7 +32,7 @@ def _resolve_partner_scope(request) -> User | None:
     req_code = (request.query_params.get('partner_code') or '').strip().upper()
     req_owner_id = request.query_params.get('owner_id')
 
-    if user.role == User.Role.SOCIO and not user.is_superuser:
+    if user.is_restricted_socio:
         if req_code and req_code != (user.partner_code or '').upper():
             raise PermissionDenied('No tienes permiso para consultar reportes de otro socio.')
         if req_owner_id and str(req_owner_id) != str(user.id):

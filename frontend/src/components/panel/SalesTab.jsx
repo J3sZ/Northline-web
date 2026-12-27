@@ -23,7 +23,9 @@ import {
 } from '../../services/adminService'
 import {
   applyBcvGap,
+  calculateDivisaBreakdown,
   calculateIgtf,
+  calculatePriceBreakdown,
   formatBs,
   isDivisaPaymentMethod,
 } from '../../services/catalogService'
@@ -185,15 +187,27 @@ export default function SalesTab({
         (a) => String(a.id) === String(posForm.financial_account_id),
       )
       const qty = Number(posForm.quantity) || 1
-      const streetUnit = Number(selectedProduct?.price_usd || 0)
+      const divisaUnit = Number(selectedProduct?.price_usd || 0)
       const isVesPos = selectedAccount?.currency === 'VES'
+      const ivaPct = Number(storeRate?.iva_rate_percent ?? 16)
+      const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
       const unitUsd = isVesPos
-        ? applyBcvGap(streetUnit, storeRate?.bcv_gap_percent)
-        : streetUnit
-      const totalUsd = unitUsd * qty
+        ? applyBcvGap(divisaUnit, storeRate?.bcv_gap_percent)
+        : divisaUnit
+      const baseTotalUsd = unitUsd * qty
+      const vesPricing = calculatePriceBreakdown(
+        baseTotalUsd,
+        activeRate,
+        ivaPct,
+      )
+      const divisaPricing = calculateDivisaBreakdown(
+        baseTotalUsd,
+        ivaPct,
+        igtfPct,
+      )
       const amountOrig = isVesPos
-        ? (totalUsd * Number(activeRate)).toFixed(2)
-        : totalUsd.toFixed(2)
+        ? vesPricing.totalWithIvaVes.toFixed(2)
+        : divisaPricing.subtotalWithIvaUsd.toFixed(2)
 
       const created = await createPosSaleOrder(token, {
         channel: 'POS',
@@ -229,6 +243,28 @@ export default function SalesTab({
     }
   }
 
+  const ivaRatePct = Number(storeRate?.iva_rate_percent ?? 16)
+
+  const getOrderWithIvaUsd = (order) => {
+    if (order?.total_with_iva_usd != null) {
+      return Number(order.total_with_iva_usd)
+    }
+    const base = Number(order?.total_usd ?? order?.partner_subtotal_usd ?? 0)
+    return Math.round(base * (1 + ivaRatePct / 100) * 100) / 100
+  }
+
+  const getConfirmDefaultAmount = (order, isVes, rate) => {
+    const withIvaRefBcv = getOrderWithIvaUsd(order)
+    if (isVes) {
+      return (withIvaRefBcv * Number(rate || activeRate)).toFixed(2)
+    }
+    const divisaWithIva =
+      order?.divisa_total_with_iva_usd != null
+        ? Number(order.divisa_total_with_iva_usd)
+        : withIvaRefBcv
+    return divisaWithIva.toFixed(2)
+  }
+
   const selectedConfirmAccount = confirmTarget
     ? accounts.find(
         (a) => String(a.id) === String(confirmForm.financial_account_id),
@@ -242,15 +278,12 @@ export default function SalesTab({
 
   const openConfirmModal = (order) => {
     const firstAcc = accounts[0]
-    const defaultAmt =
-      firstAcc?.currency === 'VES'
-        ? (Number(order.total_usd) * Number(activeRate)).toFixed(2)
-        : order.total_usd
+    const firstIsVes = firstAcc?.currency === 'VES'
     setConfirmTarget(order)
     setConfirmForm({
       financial_account_id: firstAcc?.id || '',
-      method: firstAcc?.currency === 'VES' ? 'PAGO_MOVIL' : 'ZELLE',
-      amount_original: defaultAmt,
+      method: firstIsVes ? 'PAGO_MOVIL' : 'ZELLE',
+      amount_original: getConfirmDefaultAmount(order, firstIsVes, activeRate),
       exchange_rate: activeRate,
     })
   }
@@ -466,18 +499,28 @@ export default function SalesTab({
                       </ul>
                     </td>
                     <td className="px-4 py-3 font-display font-bold text-[#0B1F3A]">
-                      <div>${amount}</div>
-                      <div className="text-[10px] font-normal text-slate-500">
-                        c/IVA: ${(Number(amount) * 1.16).toFixed(2)}
-                      </div>
-                      {Number(order.igtf_usd || 0) > 0 && (
-                        <div className="text-[10px] font-semibold text-[#C8102E]">
-                          +IGTF ${order.igtf_usd} (Total $
-                          {order.total_with_igtf_usd ||
-                            (Number(amount) + Number(order.igtf_usd)).toFixed(2)}
-                          )
-                        </div>
-                      )}
+                      {(() => {
+                        const withIva = getOrderWithIvaUsd(order)
+                        const igtfVal = Number(order.igtf_usd || 0)
+                        const withIvaAndIgtf =
+                          order.total_with_iva_and_igtf_usd != null
+                            ? Number(order.total_with_iva_and_igtf_usd)
+                            : Math.round((withIva + igtfVal) * 100) / 100
+                        return (
+                          <>
+                            <div>${amount}</div>
+                            <div className="text-[10px] font-normal text-slate-500">
+                              c/IVA ({ivaRatePct}%): ${withIva.toFixed(2)}
+                            </div>
+                            {igtfVal > 0 && (
+                              <div className="text-[10px] font-semibold text-[#C8102E]">
+                                +IGTF ${order.igtf_usd} (Total $
+                                {withIvaAndIgtf.toFixed(2)})
+                              </div>
+                            )}
+                          </>
+                        )
+                      })()}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
                       <div className="font-semibold text-[#0B1F3A]">
@@ -671,7 +714,7 @@ export default function SalesTab({
                     const hasGap = Number(storeRate?.bcv_gap_percent || 0) > 0
                     return (
                       <option key={prod.id} value={prod.id}>
-                        {prod.reference} · {prod.name} (Calle: ${prod.price_usd}
+                        {prod.reference} · {prod.name} (Divisa: ${prod.price_usd}
                         {hasGap ? ` / BCV: $${refBcv.toFixed(2)}` : ''} · Stock:{' '}
                         {prod.stock_quantity})
                       </option>
@@ -758,42 +801,50 @@ export default function SalesTab({
               const qty = Math.max(1, Number(posForm.quantity) || 1)
               const isVes = selAcc?.currency === 'VES'
               const isCredit = posForm.method === 'CREDITO'
-              const isDivisa = isDivisaPaymentMethod(
-                posForm.method,
-                selAcc?.currency,
-              )
               const unit = isVes
                 ? applyBcvGap(selProd.price_usd, storeRate?.bcv_gap_percent)
                 : Number(selProd.price_usd || 0)
-              const total = unit * qty
-              const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
-              const igtfAmt = calculateIgtf(total, isDivisa, igtfPct)
+              const baseTotal = unit * qty
+              const vesPricing = calculatePriceBreakdown(
+                baseTotal,
+                activeRate,
+                ivaRatePct,
+              )
+              const divisaPricing = calculateDivisaBreakdown(
+                baseTotal,
+                ivaRatePct,
+                storeRate?.igtf_rate_percent,
+              )
               return (
                 <div className="rounded-md border border-[#C0C5CE]/60 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0B1F3A]">
                   {isVes ? (
                     <>
-                      Cobro en Bs (<strong>${unit.toFixed(2)} $ REF BCV</strong>{' '}
-                      × {Number(activeRate).toFixed(4)}):{' '}
+                      Cobro en Bs: Base <strong>${unit.toFixed(2)} REF BCV</strong>{' '}
+                      + IVA {vesPricing.ivaPercent}% ={' '}
+                      <strong>${vesPricing.totalWithIvaUsd.toFixed(2)}</strong> →{' '}
                       <strong className="text-[#C8102E]">
-                        {formatBs(total * Number(activeRate))}
+                        {formatBs(vesPricing.totalWithIvaVes)}
                       </strong>{' '}
                       <span className="text-slate-500">· Exento de IGTF</span>
                     </>
                   ) : isCredit ? (
                     <>
-                      Venta a Crédito:{' '}
+                      Venta a Crédito (Base + IVA {divisaPricing.ivaPercent}%):{' '}
                       <strong className="text-[#0B1F3A]">
-                        ${total.toFixed(2)} USD
+                        ${divisaPricing.subtotalWithIvaUsd.toFixed(2)} USD
                       </strong>
                     </>
                   ) : (
                     <>
-                      Cobro en Divisa ({posForm.method}): Base{' '}
-                      <strong>${total.toFixed(2)}</strong> + IGTF{' '}
-                      {igtfPct.toFixed(2)}% (<strong>+${igtfAmt.toFixed(2)}</strong>
-                      ) ={' '}
+                      Pago Divisa ({posForm.method}): Base{' '}
+                      <strong>${divisaPricing.baseUsd.toFixed(2)}</strong> + IVA{' '}
+                      {divisaPricing.ivaPercent}% (
+                      <strong>+${divisaPricing.ivaUsd.toFixed(2)}</strong>) = $
+                      {divisaPricing.subtotalWithIvaUsd.toFixed(2)} + IGTF{' '}
+                      {divisaPricing.igtfPercent.toFixed(0)}% (
+                      <strong>+${divisaPricing.igtfUsd.toFixed(2)}</strong>) ={' '}
                       <strong className="text-[#C8102E]">
-                        ${(total + igtfAmt).toFixed(2)} USD
+                        ${divisaPricing.totalWithIvaAndIgtfUsd.toFixed(2)} USD
                       </strong>
                     </>
                   )}
@@ -832,8 +883,26 @@ export default function SalesTab({
             className="relative z-10 w-full max-w-md space-y-3.5 rounded-lg border border-[#C0C5CE] bg-white p-5"
           >
             <h3 className="font-display text-sm font-bold text-[#0B1F3A]">
-              Confirmar Pago · {confirmTarget.order_number} (${confirmTarget.total_usd})
+              Confirmar Pago · {confirmTarget.order_number}
             </h3>
+            <p className="rounded-md bg-[#F8FAFC] px-3 py-2 text-[11px] text-slate-600">
+              Base: <strong>${confirmTarget.total_usd}</strong> + IVA{' '}
+              {ivaRatePct}% ={' '}
+              <strong className="text-[#0B1F3A]">
+                ${getOrderWithIvaUsd(confirmTarget).toFixed(2)} REF BCV
+              </strong>
+              {confirmTarget.divisa_total_with_iva_usd &&
+                Number(confirmTarget.divisa_total_with_iva_usd) !==
+                  getOrderWithIvaUsd(confirmTarget) && (
+                  <>
+                    {' '}
+                    · Pago Divisa c/IVA:{' '}
+                    <strong className="text-[#C8102E]">
+                      ${Number(confirmTarget.divisa_total_with_iva_usd).toFixed(2)} USD
+                    </strong>
+                  </>
+                )}
+            </p>
             <div>
               <label className="mb-1 block text-xs font-semibold">
                 Cuenta destino
@@ -850,12 +919,11 @@ export default function SalesTab({
                     ...f,
                     financial_account_id: e.target.value,
                     method: nextIsVes ? 'PAGO_MOVIL' : 'ZELLE',
-                    amount_original: nextIsVes
-                      ? (
-                          Number(confirmTarget.total_usd) *
-                          Number(f.exchange_rate || activeRate)
-                        ).toFixed(2)
-                      : confirmTarget.total_usd,
+                    amount_original: getConfirmDefaultAmount(
+                      confirmTarget,
+                      nextIsVes,
+                      f.exchange_rate || activeRate,
+                    ),
                   }))
                 }}
                 className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
@@ -890,12 +958,11 @@ export default function SalesTab({
                     method: nextMethod,
                     financial_account_id:
                       matchingAcc?.id || f.financial_account_id,
-                    amount_original: methodIsVes
-                      ? (
-                          Number(confirmTarget.total_usd) *
-                          Number(f.exchange_rate || activeRate)
-                        ).toFixed(2)
-                      : confirmTarget.total_usd,
+                    amount_original: getConfirmDefaultAmount(
+                      confirmTarget,
+                      methodIsVes,
+                      f.exchange_rate || activeRate,
+                    ),
                   }))
                 }}
                 className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
@@ -913,8 +980,8 @@ export default function SalesTab({
               <div>
                 <label className="mb-1 block text-xs font-semibold">
                   {isConfirmVes
-                    ? 'Monto recibido (Bs.)'
-                    : 'Monto recibido (USD)'}
+                    ? 'Monto recibido c/IVA (Bs.)'
+                    : 'Monto recibido c/IVA (USD)'}
                 </label>
                 <input
                   type="number"
@@ -940,12 +1007,21 @@ export default function SalesTab({
                     step="0.0001"
                     required
                     value={confirmForm.exchange_rate}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextRate = e.target.value
                       setConfirmForm((f) => ({
                         ...f,
-                        exchange_rate: e.target.value,
+                        exchange_rate: nextRate,
+                        amount_original:
+                          Number(nextRate) > 0
+                            ? getConfirmDefaultAmount(
+                                confirmTarget,
+                                true,
+                                nextRate,
+                              )
+                            : f.amount_original,
                       }))
-                    }
+                    }}
                     className="w-full rounded-md border border-[#C0C5CE] px-3 py-2 text-sm"
                   />
                 </div>
@@ -957,26 +1033,26 @@ export default function SalesTab({
                 confirmForm.method,
                 selectedConfirmAccount?.currency,
               )
-              const baseAmt = Number(confirmForm.amount_original) || 0
+              const baseWithIvaAmt = Number(confirmForm.amount_original) || 0
               if (isConfirmVes) {
                 return (
                   <div className="rounded-md border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-[#0B1F3A]">
-                    Cobro en Bolívares ({confirmForm.method}):{' '}
-                    <strong>{formatBs(baseAmt)}</strong> · Exento de IGTF (0%).
+                    Cobro en Bolívares con IVA incluido ({confirmForm.method}):{' '}
+                    <strong>{formatBs(baseWithIvaAmt)}</strong> · Exento de IGTF (0%).
                   </div>
                 )
               }
               if (isDivisaConfirm) {
-                const igtfAmt = calculateIgtf(baseAmt, true, igtfPct)
+                const igtfAmt = calculateIgtf(baseWithIvaAmt, true, igtfPct)
                 return (
                   <div className="rounded-md border border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-[#0B1F3A]">
-                    Pago en Divisa ({confirmForm.method}): Base{' '}
-                    <strong>${baseAmt.toFixed(2)}</strong> + IGTF{' '}
+                    Pago Divisa ({confirmForm.method}): Monto c/IVA{' '}
+                    <strong>${baseWithIvaAmt.toFixed(2)}</strong> + IGTF{' '}
                     {igtfPct.toFixed(2)}% (
                     <strong>+${igtfAmt.toFixed(2)} USD</strong>) → Ingresa a
                     caja:{' '}
                     <strong className="text-[#C8102E]">
-                      ${(baseAmt + igtfAmt).toFixed(2)} USD
+                      ${(baseWithIvaAmt + igtfAmt).toFixed(2)} USD
                     </strong>
                   </div>
                 )
@@ -1073,42 +1149,6 @@ export default function SalesTab({
               <option value="SHIPPED">Despachada</option>
               <option value="DELIVERED">Entregada</option>
             </select>
-            {(() => {
-              const selProd = products.find(
-                (p) => String(p.id) === String(posForm.product_id),
-              )
-              const selAcc = accounts.find(
-                (a) => String(a.id) === String(posForm.financial_account_id),
-              )
-              if (!selProd) return null
-              const qty = Math.max(1, Number(posForm.quantity) || 1)
-              const isVes = selAcc?.currency === 'VES'
-              const unit = isVes
-                ? applyBcvGap(selProd.price_usd, storeRate?.bcv_gap_percent)
-                : Number(selProd.price_usd || 0)
-              const total = unit * qty
-              return (
-                <div className="rounded-md border border-[#C0C5CE]/60 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0B1F3A]">
-                  {isVes ? (
-                    <>
-                      Cobro en Bs (calculado con{' '}
-                      <strong>${unit.toFixed(2)} $ REF BCV</strong> ×{' '}
-                      {Number(activeRate).toFixed(4)}):{' '}
-                      <strong className="text-[#C8102E]">
-                        {formatBs(total * Number(activeRate))}
-                      </strong>
-                    </>
-                  ) : (
-                    <>
-                      Cobro en Divisa / USD Calle:{' '}
-                      <strong className="text-[#C8102E]">
-                        ${total.toFixed(2)} USD
-                      </strong>
-                    </>
-                  )}
-                </div>
-              )
-            })()}
 
             <div className="flex justify-end gap-2 pt-2">
               <button

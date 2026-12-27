@@ -495,6 +495,8 @@ export function StoreProvider({ children }) {
             whatsappUrl: res.data.whatsapp_url,
             totalWithIvaUsd: res.data.total_with_iva_usd,
             totalWithIvaVes: res.data.total_with_iva_ves,
+            divisaTotalWithIvaUsd: res.data.divisa_total_with_iva_usd,
+            divisaTotalWithIgtfUsd: res.data.divisa_total_with_igtf_usd,
           })
         }
         return {
@@ -503,6 +505,8 @@ export function StoreProvider({ children }) {
           whatsappUrl: res.data.whatsapp_url,
           totalWithIvaUsd: res.data.total_with_iva_usd,
           totalWithIvaVes: res.data.total_with_iva_ves,
+          divisaTotalWithIvaUsd: res.data.divisa_total_with_iva_usd,
+          divisaTotalWithIgtfUsd: res.data.divisa_total_with_igtf_usd,
         }
       }
       if (res.status >= 400 && res.status < 500) {

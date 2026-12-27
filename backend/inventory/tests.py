@@ -247,7 +247,7 @@ class PartnerInventoryAndReportsTests(APITestCase):
         }
         for col_label, val in row_map.items():
             ws.cell(row=5, column=headers.index(col_label) + 1, value=val)
-        self.assertIn('3. COSTO Y PRECIO EN USD (DÓLAR CALLE)', [c.value for c in ws[3]])
+        self.assertIn('3. COSTO Y PRECIO EN USD (PAGO DIVISA)', [c.value for c in ws[3]])
         self.assertTrue(
             str(ws.cell(row=5, column=headers.index('Precio Base ($ REF BCV)') + 1).value).startswith('=IF(')
         )

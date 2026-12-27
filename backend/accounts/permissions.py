@@ -6,9 +6,9 @@ from .models import User
 def user_has_role(user, allowed_roles: set[str]) -> bool:
     if not user or not user.is_authenticated or not user.is_active:
         return False
-    if user.is_superuser or user.role == User.Role.DEV:
+    if user.is_superuser or user.has_role(User.Role.DEV):
         return True
-    return user.role in allowed_roles
+    return user.has_role(*allowed_roles)
 
 
 class RolePermission(BasePermission):

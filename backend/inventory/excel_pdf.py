@@ -107,7 +107,7 @@ EXCEL_COLUMNS = [
     {
         'key': 'costo_usd',
         'label': 'Costo (USD)',
-        'group': '3. COSTO Y PRECIO EN USD (DÓLAR CALLE)',
+        'group': '3. COSTO Y PRECIO EN USD (PAGO DIVISA)',
         'group_color': '14532D',
         'width': 16,
         'align': 'right',
@@ -116,7 +116,7 @@ EXCEL_COLUMNS = [
     {
         'key': 'precio_usd',
         'label': '* Precio Base en USD',
-        'group': '3. COSTO Y PRECIO EN USD (DÓLAR CALLE)',
+        'group': '3. COSTO Y PRECIO EN USD (PAGO DIVISA)',
         'group_color': '14532D',
         'width': 24,
         'align': 'right',
@@ -317,9 +317,9 @@ def build_inventory_excel_template(
         value=(
             f'Usuario: {user.display_name} ({owner_badge})   |   '
             f'Tasa BCV: {active_rate:,.4f} Bs/USD   |   '
-            f'Brecha Calle vs BCV: {gap_pct:.2f}%   |   '
+            f'Brecha Divisa vs BCV: {gap_pct:.2f}%   |   '
             f'IVA: {iva_pct:.2f}%   |   '
-            f'Ingresa costos y precios en USD (Dólar calle) · La sección 5 calcula $ REF BCV + IVA + Bs.'
+            f'Ingresa costos y precios en USD (Pago Divisa) · La sección 5 calcula $ REF BCV + IVA + Bs.'
         ),
     )
     info_cell.fill = subbanner_fill
@@ -441,11 +441,15 @@ def build_inventory_excel_template(
     brands = [b.name for b in brands_qs]
     categories = [c.name for c in categories_qs]
     owners_qs = (
-        list(
-            User.objects.filter(role__in=[User.Role.OWNER, User.Role.SOCIO], is_active=True)
-            .exclude(partner_code__isnull=True)
-            .exclude(partner_code='')
-            .order_by('partner_code')
+        sorted(
+            [
+                u
+                for u in User.objects.filter(is_active=True)
+                .exclude(partner_code__isnull=True)
+                .exclude(partner_code='')
+                if u.has_role(User.Role.OWNER, User.Role.SOCIO)
+            ],
+            key=lambda u: u.partner_code or '',
         )
         if include_owner_column
         else []
@@ -481,7 +485,7 @@ def build_inventory_excel_template(
     config_rows = [
         (4, 'Tasa BCV Vigente (Bs. por 1 USD)', active_rate, '#,##0.0000'),
         (5, 'Porcentaje de IVA Aplicado', iva_pct / 100.0, '0.00%'),
-        (6, 'Brecha Dólar Calle vs BCV (%)', gap_pct / 100.0, '0.00%'),
+        (6, 'Brecha Pago Divisa vs BCV (%)', gap_pct / 100.0, '0.00%'),
         (7, 'Usuario / Código Asignado', f'{user.display_name} ({owner_badge})', '@'),
         (8, 'Fecha de Descarga', generated_str, '@'),
     ]
@@ -521,7 +525,7 @@ def build_inventory_excel_template(
         (12, 'Total Repuestos Cargados (SKUs)', f'=COUNTA(Inventario!{name_ltr}5:{name_ltr}500)', '#,##0', '-', '@', 'Filas con nombre completado'),
         (13, 'Unidades Totales en Stock', f'=SUM(Inventario!{stock_ltr}5:{stock_ltr}500)', '#,##0', '-', '@', 'Suma de cantidades en inventario'),
         (14, 'Valuación Costo Total (USD)', f'=SUMPRODUCT(Inventario!{cost_ltr}5:{cost_ltr}500,Inventario!{stock_ltr}5:{stock_ltr}500)', '$#,##0.00', '=ROUND(B14*$B$4,2)', '"Bs. "#,##0.00', 'Costo × Unidades'),
-        (15, 'Valuación Venta Base (USD Dólar Calle)', f'=SUMPRODUCT(Inventario!{price_col_ltr}5:{price_col_ltr}500,Inventario!{stock_ltr}5:{stock_ltr}500)', '$#,##0.00', '-', '@', 'Precio base en USD × Unidades'),
+        (15, 'Valuación Venta Base (Pago Divisa USD)', f'=SUMPRODUCT(Inventario!{price_col_ltr}5:{price_col_ltr}500,Inventario!{stock_ltr}5:{stock_ltr}500)', '$#,##0.00', '-', '@', 'Precio base en USD × Unidades'),
         (16, f'Valuación Venta ($ REF BCV +{gap_pct:.2f}%)', '=ROUND(B15*(1+$B$6),2)', '$#,##0.00', '=ROUND(B16*$B$4,2)', '"Bs. "#,##0.00', 'Precio REF BCV aplicando brecha manual'),
         (17, f'IVA Proyectado ({iva_pct:.0f}%)', '=ROUND(B16*$B$5,2)', '$#,##0.00', '=ROUND(B17*$B$4,2)', '"Bs. "#,##0.00', 'IVA calculado sobre total REF BCV'),
         (18, 'Total Venta + IVA ($ REF BCV / Bs.)', '=ROUND(B16+B17,2)', '$#,##0.00', '=ROUND(B18*$B$4,2)', '"Bs. "#,##0.00', 'Total general con IVA a tasa BCV'),
@@ -700,7 +704,7 @@ def build_inventory_excel_template(
             '3. Costos y Precios USD',
             '* Precio Base en USD',
             'OBLIGATORIO',
-            'Precio base al público en dólar de la calle (USD reales, ej. 48.00). La web y la sección 5 le aplican automáticamente el % de brecha BCV e IVA.',
+            'Precio base al público en Pago Divisa (USD reales, ej. 48.00). La web y la sección 5 le aplican automáticamente el % de brecha BCV e IVA.',
         ),
         (
             '4. Stock y Almacén',
@@ -898,7 +902,7 @@ def import_inventory_from_excel(*, file_obj, actor: User) -> dict:
 
     parsed_rows = []
     errors = []
-    is_socio_actor = actor.role == User.Role.SOCIO and not actor.is_superuser
+    is_socio_actor = actor.is_restricted_socio
 
     for row_num, raw_row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2):
         if all(cell is None or str(cell).strip() == '' for cell in raw_row):

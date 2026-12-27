@@ -420,7 +420,7 @@ export default function CatalogPage() {
                 ? `${formatSpanishList(sidebarBrands.map((b) => b.name))} · `
                 : ''}
               {priceMode === 'USD'
-                ? 'Precios mostrados en USD (Divisa / Dólar Calle)'
+                ? 'Precios mostrados en Pago Divisa (USD + IVA 16% + IGTF 3%)'
                 : 'Precios expresados en $ REF BCV (más IVA 16%)'}
             </p>
           </div>
@@ -452,7 +452,7 @@ export default function CatalogPage() {
                     : 'text-[#0B1F3A] hover:bg-[#F8FAFC]'
                 }`}
               >
-                USD (Divisa)
+                Pago Divisa (USD)
               </button>
             </div>
 

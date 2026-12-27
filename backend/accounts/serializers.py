@@ -7,7 +7,10 @@ from .models import User
 
 class UserPublicSerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
+    roles = serializers.SerializerMethodField()
     role_label = serializers.CharField(source='get_role_display', read_only=True)
+    role_labels = serializers.SerializerMethodField()
+    roles_display = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -19,7 +22,10 @@ class UserPublicSerializer(serializers.ModelSerializer):
             'last_name',
             'name',
             'role',
+            'roles',
             'role_label',
+            'role_labels',
+            'roles_display',
             'partner_code',
             'phone_whatsapp',
             'cedula_rif',
@@ -32,6 +38,7 @@ class UserPublicSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'id',
             'role',
+            'roles',
             'partner_code',
             'equity_percentage',
             'is_active',
@@ -40,6 +47,15 @@ class UserPublicSerializer(serializers.ModelSerializer):
 
     def get_name(self, obj) -> str:
         return obj.display_name
+
+    def get_roles(self, obj) -> list[str]:
+        return obj.get_roles()
+
+    def get_role_labels(self, obj) -> list[str]:
+        return obj.get_role_labels()
+
+    def get_roles_display(self, obj) -> str:
+        return obj.get_roles_display()
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -106,7 +122,13 @@ class LoginSerializer(serializers.Serializer):
 class AdminUserManageSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, min_length=6)
     name = serializers.SerializerMethodField()
+    roles = serializers.ListField(
+        child=serializers.ChoiceField(choices=User.Role.choices),
+        required=False,
+    )
     role_label = serializers.CharField(source='get_role_display', read_only=True)
+    role_labels = serializers.SerializerMethodField()
+    roles_display = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -118,7 +140,10 @@ class AdminUserManageSerializer(serializers.ModelSerializer):
             'last_name',
             'name',
             'role',
+            'roles',
             'role_label',
+            'role_labels',
+            'roles_display',
             'partner_code',
             'phone_whatsapp',
             'cedula_rif',
@@ -134,31 +159,64 @@ class AdminUserManageSerializer(serializers.ModelSerializer):
     def get_name(self, obj) -> str:
         return obj.display_name
 
-    def validate_role(self, target_role: str) -> str:
-        request = self.context.get('request')
-        actor = getattr(request, 'user', None)
+    def get_role_labels(self, obj) -> list[str]:
+        return obj.get_role_labels()
+
+    def get_roles_display(self, obj) -> str:
+        return obj.get_roles_display()
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['roles'] = instance.get_roles()
+        return data
+
+    def _assert_can_assign_role(self, actor, target_role: str):
         if not actor:
-            return target_role
-
-        if actor.is_superuser or actor.role == User.Role.DEV:
-            return target_role
-
-        if actor.role == User.Role.OWNER:
+            return
+        if actor.is_superuser or actor.has_role(User.Role.DEV):
+            return
+        if actor.has_role(User.Role.OWNER):
             if target_role == User.Role.DEV:
                 raise serializers.ValidationError(
                     'Solo el rol DEV puede crear o asignar usuarios DEV.'
                 )
-            return target_role
-
-        if actor.role == User.Role.ADMINISTRADOR:
+            return
+        if actor.has_role(User.Role.ADMINISTRADOR):
             allowed_for_admin = {User.Role.CLIENTE, User.Role.CAJERO}
             if target_role not in allowed_for_admin:
                 raise serializers.ValidationError(
                     'Un Administrador solo puede asignar roles Cliente o Cajero.'
                 )
-            return target_role
-
+            return
         raise serializers.ValidationError('No tienes permisos para asignar roles.')
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get('request')
+        actor = getattr(request, 'user', None)
+
+        raw_roles = attrs.get('roles')
+        raw_role = attrs.get('role')
+
+        if raw_roles is not None:
+            dedup = []
+            for r in raw_roles:
+                if r not in dedup:
+                    dedup.append(r)
+            if not dedup:
+                raise serializers.ValidationError({'roles': 'Selecciona al menos un rol.'})
+            if len(dedup) > 1 and User.Role.CLIENTE in dedup:
+                dedup = [r for r in dedup if r != User.Role.CLIENTE]
+            for r in dedup:
+                self._assert_can_assign_role(actor, r)
+            attrs['roles'] = dedup
+            order_idx = {code: idx for idx, code in enumerate(User.ROLE_PRECEDENCE)}
+            attrs['role'] = sorted(dedup, key=lambda c: order_idx.get(c, 99))[0]
+        elif raw_role is not None:
+            self._assert_can_assign_role(actor, raw_role)
+            attrs['roles'] = [raw_role]
+
+        return attrs
 
     def create(self, validated_data):
         password = validated_data.pop('password', None)

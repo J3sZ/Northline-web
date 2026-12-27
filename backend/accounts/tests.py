@@ -236,3 +236,74 @@ class NorthlineRBACTests(APITestCase):
         d = User.objects.get(email='nuevo_dev@test.com')
         self.assertEqual(d.role, User.Role.DEV)
         self.assertTrue(d.is_superuser)
+
+    def test_multi_role_assignment_rbac_and_partner_code_preservation(self):
+        from django.core.management import call_command
+
+        # 1. Owner recibe también el rol DEV vía create_staff_user sin perder su código OW y manteniendo su clave
+        call_command(
+            'create_staff_user',
+            email='owner@test.com',
+            roles=['OWNER', 'DEV'],
+        )
+        self.owner.refresh_from_db()
+        self.assertTrue(self.owner.has_role(User.Role.OWNER))
+        self.assertTrue(self.owner.has_role(User.Role.DEV))
+        self.assertTrue(self.owner.is_superuser)
+        self.assertTrue((self.owner.partner_code or '').startswith('OW'))
+        self.assertTrue(self.owner.check_password('Password123!'))
+
+        # 2. Desde API, un DEV puede asignar múltiples roles (ej. SOCIO + ADMINISTRADOR) y generar código Socio
+        self.client.force_authenticate(user=self.owner)
+        multi_resp = self.client.post(
+            '/api/users/',
+            {
+                'username': 'socio_admin_multi',
+                'email': 'multi@test.com',
+                'password': 'Password123!',
+                'roles': [User.Role.SOCIO, User.Role.ADMINISTRADOR],
+            },
+            format='json',
+        )
+        self.assertEqual(multi_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(set(multi_resp.data['roles']), {User.Role.ADMINISTRADOR, User.Role.SOCIO})
+        self.assertTrue((multi_resp.data['partner_code'] or '').startswith('S'))
+
+        # El usuario multi-rol SOCIO + ADMINISTRADOR puede operar inventario completo y módulo contable
+        multi_user = User.objects.get(email='multi@test.com')
+        self.client.force_authenticate(user=multi_user)
+        self.assertEqual(self.client.get('/api/inventory/products/').status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            self.client.post(
+                '/api/accounting/ledger/',
+                {
+                    'entry_type': 'EXPENSE',
+                    'category_id': self.expense_cat.id,
+                    'financial_account_id': self.usd_account.id,
+                    'amount_original': '15.00',
+                    'description': 'Gasto multi-rol',
+                },
+                format='json',
+            ).status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        # 3. Seguridad: un usuario con rol solo OWNER (sin DEV) sigue bloqueado de asignar DEV
+        pure_owner = User.objects.create_user(
+            username='pure_owner',
+            email='pure_owner@test.com',
+            password='Password123!',
+            role=User.Role.OWNER,
+        )
+        self.client.force_authenticate(user=pure_owner)
+        esc_resp = self.client.post(
+            '/api/users/',
+            {
+                'username': 'intruso_dev',
+                'email': 'intrusodev@test.com',
+                'password': 'Password123!',
+                'roles': [User.Role.OWNER, User.Role.DEV],
+            },
+            format='json',
+        )
+        self.assertEqual(esc_resp.status_code, status.HTTP_400_BAD_REQUEST)

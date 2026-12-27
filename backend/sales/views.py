@@ -1,16 +1,33 @@
 from decimal import Decimal
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.mail import send_mail
 from django.db.models import Q, Sum
 from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import User
-from accounts.permissions import IsCashierOrManagement, IsPartnerOrManagement
+from accounts.permissions import (
+    IsCashierOrManagement,
+    IsInternalStaff,
+    IsManagementUser,
+    IsPartnerOrManagement,
+)
 from .models import NotificationLog, Sale
-from .notifications import dispatch_sale_notifications, schedule_sale_notifications
+from .notifications import (
+    dispatch_sale_notifications,
+    schedule_sale_notifications,
+    send_whatsapp_text,
+)
+from .whatsapp_bot import (
+    extract_inbound_webhook_messages,
+    get_whatsapp_bot_status_summary,
+    process_whatsapp_bot_query,
+)
 from .serializers import (
     CancelSaleSerializer,
     ConfirmPaymentSerializer,
@@ -40,16 +57,16 @@ class SaleViewSet(viewsets.ReadOnlyModelViewSet):
     def get_serializer_class(self):
         user = self.request.user
         if user.is_authenticated and not user.is_superuser:
-            if user.role == User.Role.CAJERO:
+            if user.is_cashier_only:
                 return SaleCashierSerializer
-            if user.role == User.Role.SOCIO:
+            if user.is_restricted_socio:
                 return SalePartnerSerializer
         return SaleReadSerializer
 
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        if user.is_authenticated and user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_authenticated and user.is_restricted_socio:
             qs = qs.filter(items__product_owner=user).distinct()
         status_param = self.request.query_params.get('status')
         if status_param:
@@ -179,11 +196,7 @@ class SaleViewSet(viewsets.ReadOnlyModelViewSet):
     def cancel(self, request, pk=None):
         sale = self.get_object()
         # Un Cajero solo puede anular pedidos pendientes; ventas pagadas requieren Administrador/Dueño/Dev
-        if (
-            sale.status != Sale.Status.PENDING
-            and request.user.role == User.Role.CAJERO
-            and not request.user.is_superuser
-        ):
+        if sale.status != Sale.Status.PENDING and request.user.is_cashier_only:
             return Response(
                 {'detail': 'Solo Administrador, Dueño o Dev pueden anular ventas ya pagadas.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -233,7 +246,7 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        if user.role == User.Role.SOCIO and not user.is_superuser:
+        if user.is_restricted_socio:
             qs = qs.filter(partner=user)
         channel = self.request.query_params.get('channel')
         if channel:
@@ -242,3 +255,121 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
         if log_status:
             qs = qs.filter(status=log_status)
         return qs
+
+
+class WhatsAppBotWebhookView(APIView):
+    """
+    Webhook bidireccional para Bots de WhatsApp (Meta Cloud API, Evolution API, WAHA / n8n).
+    - GET: verificación de token Meta (hub.mode=subscribe & hub.verify_token).
+    - POST: procesa consultas de ventas, inventario, pedidos y precios, y responde al remitente autorizado.
+    """
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        mode = request.query_params.get('hub.mode')
+        token = request.query_params.get('hub.verify_token')
+        challenge = request.query_params.get('hub.challenge', '')
+        expected = getattr(settings, 'WHATSAPP_BOT_VERIFY_TOKEN', '').strip()
+        if mode == 'subscribe' and expected and token == expected:
+            return HttpResponse(challenge, content_type='text/plain', status=200)
+        return Response({'detail': 'Token de verificación inválido.'}, status=status.HTTP_403_FORBIDDEN)
+
+    def post(self, request):
+        expected = getattr(settings, 'WHATSAPP_BOT_VERIFY_TOKEN', '').strip()
+        if expected:
+            provided = (
+                request.headers.get('X-Webhook-Secret')
+                or request.headers.get('apikey')
+                or request.query_params.get('token')
+                or ''
+            ).strip()
+            # Meta Cloud firma vía Verify Token al suscribir y puede enviar payloads JSON estándar;
+            # si el payload no proviene de `entry` (Meta), exigimos token coincidente.
+            if not isinstance(request.data.get('entry'), list) and provided != expected:
+                return Response({'detail': 'Webhook secret inválido.'}, status=status.HTTP_403_FORBIDDEN)
+
+        inbound = extract_inbound_webhook_messages(request.data if isinstance(request.data, dict) else {})
+        if not inbound:
+            return Response({'processed': 0, 'replies': []}, status=status.HTTP_200_OK)
+
+        results = []
+        for sender, text in inbound:
+            outcome = process_whatsapp_bot_query(sender_phone=sender, text=text)
+            if outcome['authorized']:
+                send_status, provider, _, err = send_whatsapp_text(sender, outcome['reply'])
+            else:
+                send_status, provider, err = 'IGNORED_UNAUTHORIZED', '', ''
+            results.append(
+                {
+                    'sender': sender,
+                    'command': outcome['command'],
+                    'authorized': outcome['authorized'],
+                    'reply': outcome['reply'],
+                    'delivery_status': send_status,
+                    'provider': provider,
+                    'error': err,
+                }
+            )
+        return Response({'processed': len(results), 'replies': results}, status=status.HTTP_200_OK)
+
+
+class WhatsAppBotStatusView(APIView):
+    permission_classes = [IsInternalStaff]
+
+    def get(self, request):
+        return Response(get_whatsapp_bot_status_summary())
+
+
+class WhatsAppBotQueryView(APIView):
+    """Permite probar o ejecutar consultas del Bot de WhatsApp directamente desde el Panel."""
+
+    permission_classes = [IsInternalStaff]
+
+    def post(self, request):
+        text = str(request.data.get('text') or request.data.get('query') or '').strip()
+        outcome = process_whatsapp_bot_query(
+            sender_phone=request.user.phone_whatsapp or '',
+            text=text,
+            actor_user=request.user,
+        )
+        return Response(outcome, status=status.HTTP_200_OK)
+
+
+class WhatsAppBotTestSendView(APIView):
+    """Envía un mensaje de prueba real vía Bot WhatsApp y/o Correo SMTP para verificar conectividad."""
+
+    permission_classes = [IsManagementUser]
+
+    def post(self, request):
+        phone = str(
+            request.data.get('phone')
+            or request.user.phone_whatsapp
+            or getattr(settings, 'NORTHLINE_WHATSAPP_NUMBER', '')
+        ).strip()
+        email = str(request.data.get('email') or '').strip()
+        message = (
+            'Prueba de conectividad Northline Bot · Sistema operativo '
+            'para alertas de ventas y consultas de inventario.'
+        )
+
+        wa_result = None
+        if phone:
+            st, prov, payload, err = send_whatsapp_text(phone, message)
+            wa_result = {'phone': phone, 'status': st, 'provider': prov, 'error': err, 'payload': payload[:200]}
+
+        email_result = None
+        if email:
+            try:
+                send_mail(
+                    subject='[Northline] Prueba de Correo de Confirmación',
+                    message=message,
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[email],
+                    fail_silently=False,
+                )
+                email_result = {'email': email, 'status': 'SENT', 'error': ''}
+            except Exception as exc:
+                email_result = {'email': email, 'status': 'FAILED', 'error': str(exc)[:300]}
+
+        return Response({'whatsapp': wa_result, 'email': email_result}, status=status.HTTP_200_OK)

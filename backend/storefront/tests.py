@@ -111,6 +111,10 @@ class NorthlineEndToEndBusinessFlowTests(APITestCase):
         self.assertIn(order_num, wa_msg)
         self.assertIn('Pastillas Cerámicas', wa_msg)
         self.assertIn('$111.36 REF BCV', wa_msg)
+        self.assertIn('Pago Divisa (USD): $96.00 + IVA (16.00%) $15.36 + IGTF (3%) $3.34 = *$114.70 USD*', wa_msg)
+        self.assertEqual(checkout_resp.data['divisa_total_with_iva_usd'], '111.36')
+        self.assertEqual(checkout_resp.data['divisa_igtf_usd'], '3.34')
+        self.assertEqual(checkout_resp.data['divisa_total_with_igtf_usd'], '114.70')
         self.assertIn('Agencia de envío: MRW', wa_msg)
         self.assertIn('N° de Agencia: 0105', wa_msg)
 

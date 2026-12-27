@@ -248,6 +248,7 @@ WHATSAPP_EVOLUTION_BASE_URL = os.environ.get('WHATSAPP_EVOLUTION_BASE_URL', '')
 WHATSAPP_EVOLUTION_INSTANCE = os.environ.get('WHATSAPP_EVOLUTION_INSTANCE', 'northline')
 WHATSAPP_EVOLUTION_API_KEY = os.environ.get('WHATSAPP_EVOLUTION_API_KEY', '')
 
-# Webhook genérico (WAHA, Baileys, n8n, bot propio)
+# Webhook genérico (WAHA, Baileys, n8n, bot propio) y token de verificación entrante
 WHATSAPP_WEBHOOK_URL = os.environ.get('WHATSAPP_WEBHOOK_URL', '')
 WHATSAPP_WEBHOOK_SECRET = os.environ.get('WHATSAPP_WEBHOOK_SECRET', '')
+WHATSAPP_BOT_VERIFY_TOKEN = os.environ.get('WHATSAPP_BOT_VERIFY_TOKEN', '')

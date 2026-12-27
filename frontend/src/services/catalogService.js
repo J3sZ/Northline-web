@@ -147,6 +147,30 @@ export function calculateIgtf(
   return Math.round(base * (pct / 100) * 100) / 100
 }
 
+export function calculateDivisaBreakdown(
+  baseUsd,
+  ivaPercent = 16,
+  igtfPercent = 3,
+) {
+  const base = Math.round((Number(baseUsd) || 0) * 100) / 100
+  const ivaPct = Number(ivaPercent ?? 16)
+  const ivaUsd = Math.round(base * (ivaPct / 100) * 100) / 100
+  const subtotalWithIvaUsd = Math.round((base + ivaUsd) * 100) / 100
+  const igtfPct = Number(igtfPercent ?? 3)
+  const igtfUsd = calculateIgtf(subtotalWithIvaUsd, true, igtfPct)
+  const totalWithIvaAndIgtfUsd =
+    Math.round((subtotalWithIvaUsd + igtfUsd) * 100) / 100
+  return {
+    baseUsd: base,
+    ivaPercent: ivaPct,
+    ivaUsd,
+    subtotalWithIvaUsd,
+    igtfPercent: igtfPct,
+    igtfUsd,
+    totalWithIvaAndIgtfUsd,
+  }
+}
+
 export function calculatePriceBreakdown(
   baseUsd,
   exchangeRate = 55,
@@ -229,7 +253,7 @@ export async function apiCheckoutOrder({ cartItems, shippingData, user, token })
       shippingData?.cedulaRif?.trim() || user?.cedula_rif || '',
     customer_phone:
       shippingData?.telefono?.trim() || user?.phone_whatsapp || user?.phone || '',
-    customer_email: user?.email || '',
+    customer_email: shippingData?.email?.trim() || user?.email || '',
     shipping_carrier: shippingData?.agenciaEnvio || 'MRW',
     shipping_agency_number: shippingData?.numeroAgencia?.trim() || '',
     shipping_address: shippingData?.direccion?.trim() || '',
@@ -387,6 +411,16 @@ export function buildWhatsAppOrderUrl(
     storeRate?.exchange_rate_ves_per_usd,
     storeRate?.iva_rate_percent,
   )
+  const divisaSubtotal = cartItems.reduce(
+    (sum, item) =>
+      sum + Number(item.streetPriceUsd ?? item.priceUsd) * item.quantity,
+    0,
+  )
+  const divisa = calculateDivisaBreakdown(
+    divisaSubtotal,
+    storeRate?.iva_rate_percent,
+    storeRate?.igtf_rate_percent,
+  )
   const lines = [
     `Hola *${STORE_CONFIG.brandName}*, confirmo mi pedido:`,
     '',
@@ -421,6 +455,9 @@ export function buildWhatsAppOrderUrl(
   lines.push(`- IVA (${pricing.ivaPercent}%): $${pricing.ivaUsd.toFixed(2)}`)
   lines.push(
     `*Monto total a cancelar:* $${pricing.totalWithIvaUsd.toFixed(2)} REF BCV (${formatBs(pricing.totalWithIvaVes)} a tasa BCV ${pricing.exchangeRate.toFixed(4)})`,
+  )
+  lines.push(
+    `- Pago Divisa (USD): $${divisa.baseUsd.toFixed(2)} + IVA (${divisa.ivaPercent}%) $${divisa.ivaUsd.toFixed(2)} + IGTF (${divisa.igtfPercent.toFixed(0)}%) $${divisa.igtfUsd.toFixed(2)} = *$${divisa.totalWithIvaAndIgtfUsd.toFixed(2)} USD*`,
   )
   lines.push('Quedo atento para coordinar el pago y despacho de mi guía.')
 

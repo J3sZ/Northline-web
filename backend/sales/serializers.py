@@ -2,6 +2,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounting.models import FinancialAccount
+from accounting.services import calculate_iva_and_ves, get_bcv_gap_percent
 from .models import NotificationLog, Sale, SaleItem, SalePayment
 
 
@@ -81,6 +82,10 @@ class SaleReadSerializer(serializers.ModelSerializer):
     total_with_igtf_usd = serializers.DecimalField(
         max_digits=14, decimal_places=2, read_only=True
     )
+    iva_usd = serializers.SerializerMethodField()
+    total_with_iva_usd = serializers.SerializerMethodField()
+    total_with_iva_and_igtf_usd = serializers.SerializerMethodField()
+    divisa_total_with_iva_usd = serializers.SerializerMethodField()
 
     class Meta:
         model = Sale
@@ -106,8 +111,12 @@ class SaleReadSerializer(serializers.ModelSerializer):
             'discount_usd',
             'shipping_cost_usd',
             'total_usd',
+            'iva_usd',
+            'total_with_iva_usd',
             'igtf_usd',
             'total_with_igtf_usd',
+            'total_with_iva_and_igtf_usd',
+            'divisa_total_with_iva_usd',
             'total_cost_usd',
             'paid_amount_usd',
             'exchange_rate_used',
@@ -118,6 +127,31 @@ class SaleReadSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         ]
+
+    def get_iva_usd(self, obj) -> str:
+        return str(calculate_iva_and_ves(obj.total_usd)['iva_usd'])
+
+    def get_total_with_iva_usd(self, obj) -> str:
+        return str(calculate_iva_and_ves(obj.total_usd)['total_with_iva_usd'])
+
+    def get_total_with_iva_and_igtf_usd(self, obj) -> str:
+        with_iva = calculate_iva_and_ves(obj.total_usd)['total_with_iva_usd']
+        return str((with_iva + Decimal(obj.igtf_usd or '0.00')).quantize(Decimal('0.01')))
+
+    def get_divisa_total_with_iva_usd(self, obj) -> str:
+        if obj.channel == Sale.Channel.WEB_WHATSAPP and get_bcv_gap_percent() > 0:
+            items = list(obj.items.all())
+            if items and all(i.product_id for i in items):
+                divisa_sub = sum(
+                    (Decimal(i.product.price_usd) * i.quantity for i in items),
+                    Decimal('0.00'),
+                )
+                divisa_base = max(
+                    Decimal('0.00'),
+                    divisa_sub - Decimal(obj.discount_usd) + Decimal(obj.shipping_cost_usd),
+                )
+                return str(calculate_iva_and_ves(divisa_base)['total_with_iva_usd'])
+        return str(calculate_iva_and_ves(obj.total_usd)['total_with_iva_usd'])
 
 
 class SaleCashierSerializer(SaleReadSerializer):

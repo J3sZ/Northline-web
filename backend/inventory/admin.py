@@ -74,22 +74,22 @@ class ProductAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             return qs.filter(owner=request.user)
         return qs
 
     def get_readonly_fields(self, request, obj=None):
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             return ('owner',)
         return ()
 
     def save_model(self, request, obj, form, change):
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             obj.owner = request.user
         super().save_model(request, obj, form, change)
 
     def get_exclude(self, request, obj=None):
-        if request.user.role == User.Role.CAJERO and not request.user.is_superuser:
+        if request.user.is_cashier_only:
             return ('cost_usd',)
         return ()
 
@@ -114,7 +114,7 @@ class InventoryMovementAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             return qs.filter(product__owner=request.user)
         return qs
     readonly_fields = (

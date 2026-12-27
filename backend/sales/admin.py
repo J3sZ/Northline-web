@@ -74,12 +74,12 @@ class SaleAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             return qs.filter(items__product_owner=request.user).distinct()
         return qs
 
     def get_exclude(self, request, obj=None):
-        if request.user.role == User.Role.CAJERO and not request.user.is_superuser:
+        if request.user.is_cashier_only:
             return ('total_cost_usd',)
         return ()
 
@@ -120,6 +120,6 @@ class NotificationLogAdmin(RoleBasedAdminMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
-        if request.user.role == User.Role.SOCIO and not request.user.is_superuser:
+        if request.user.is_restricted_socio:
             return qs.filter(partner=request.user)
         return qs

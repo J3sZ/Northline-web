@@ -118,7 +118,7 @@ class BcvRateIvaAndFinancialStatementTests(APITestCase):
         self.assertEqual(self.product.resolved_image, '')
 
     def test_bcv_street_gap_percent_calculates_storefront_ref_bcv_and_checkout(self):
-        # Owner fija manualmente 25% de brecha entre dólar de la calle y BCV
+        # Owner fija manualmente 25% de brecha entre pago divisa y BCV
         self.client.force_authenticate(user=self.owner)
         cfg_resp = self.client.patch(
             '/api/accounting/exchange-rates/config/',
@@ -128,7 +128,7 @@ class BcvRateIvaAndFinancialStatementTests(APITestCase):
         self.assertEqual(cfg_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(cfg_resp.data['bcv_gap_percent'], '25.00')
 
-        # API pública expone la brecha y muestra precio REF BCV ($100 calle + 25% = $125)
+        # API pública expone la brecha y muestra precio REF BCV ($100 pago divisa + 25% = $125)
         pub_rate = self.client.get('/api/store/rate/')
         self.assertEqual(pub_rate.status_code, status.HTTP_200_OK)
         self.assertEqual(pub_rate.data['bcv_gap_percent'], '25.00')
@@ -141,7 +141,7 @@ class BcvRateIvaAndFinancialStatementTests(APITestCase):
         self.assertEqual(pub_detail.status_code, status.HTTP_200_OK)
         self.assertEqual(pub_detail.data['priceUsd'], 125.0)
 
-        # En el inventario interno y Excel se conserva el precio base en USD (Dólar calle)
+        # En el inventario interno y Excel se conserva el precio base en USD (Pago Divisa)
         inv_resp = self.client.get('/api/inventory/products/')
         self.assertEqual(inv_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(inv_resp.data['results'][0]['price_usd'], '100.00')
@@ -176,8 +176,29 @@ class BcvRateIvaAndFinancialStatementTests(APITestCase):
         self.assertEqual(checkout_resp.data['total_usd'], '125.00')
         self.assertEqual(checkout_resp.data['iva_usd'], '20.00')
         self.assertEqual(checkout_resp.data['total_with_iva_usd'], '145.00')
+        self.assertEqual(checkout_resp.data['divisa_total_with_iva_usd'], '116.00')
+        self.assertEqual(checkout_resp.data['divisa_igtf_usd'], '3.48')
+        self.assertEqual(checkout_resp.data['divisa_total_with_igtf_usd'], '119.48')
+        self.assertIn('Pago Divisa (USD): $100.00 + IVA (16.00%) $16.00 + IGTF (3%) $3.48 = *$119.48 USD*', checkout_resp.data['whatsapp_message'])
         created_sale = Sale.objects.get(order_number=checkout_resp.data['order_number'])
         self.assertEqual(created_sale.items.first().unit_price_usd, Decimal('125.00'))
+
+        # API de órdenes de venta devuelve montos con IVA incluido para reportar el cobro
+        self.client.force_authenticate(user=self.owner)
+        order_detail = self.client.get(f'/api/sales/orders/{created_sale.id}/')
+        self.assertEqual(order_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(order_detail.data['iva_usd'], '20.00')
+        self.assertEqual(order_detail.data['total_with_iva_usd'], '145.00')
+        self.assertEqual(order_detail.data['divisa_total_with_iva_usd'], '116.00')
+
+        # Confirmación de pago automática (sin payments explícitos) usa monto con IVA incluido ($145.00)
+        confirm_default = self.client.post(
+            f'/api/sales/orders/{created_sale.id}/confirm-payment/',
+            {},
+            format='json',
+        )
+        self.assertEqual(confirm_default.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(confirm_default.data['payments'][0]['amount_original']), Decimal('145.00'))
 
     def test_igtf_3_percent_on_divisa_payments_expenses_and_bs_exemption(self):
         self.client.force_authenticate(user=self.owner)

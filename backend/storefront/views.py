@@ -1,10 +1,10 @@
 import re
+from decimal import Decimal
 from urllib.parse import quote
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.signing import BadSignature, Signer
 from django.db.models import Q
-import re
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -15,6 +15,7 @@ from django.utils import timezone
 from accounting.bcv import maybe_auto_sync_bcv_rate
 from accounting.services import (
     apply_bcv_gap,
+    calculate_igtf_amount,
     calculate_iva_and_ves,
     get_active_exchange_rate,
     get_active_exchange_rate_record,
@@ -291,6 +292,18 @@ class StoreCheckoutView(APIView):
 
         pricing = calculate_iva_and_ves(sale.total_usd)
         igtf_pct = get_igtf_rate_percent()
+        divisa_subtotal = sum(
+            (Decimal(item['product'].price_usd) * item['quantity'] for item in resolved_items),
+            Decimal('0.00'),
+        )
+        divisa_pricing = calculate_iva_and_ves(divisa_subtotal)
+        divisa_igtf_usd = calculate_igtf_amount(
+            divisa_pricing['total_with_iva_usd'], is_divisa=True, igtf_percent=igtf_pct
+        )
+        divisa_total_with_igtf_usd = (
+            divisa_pricing['total_with_iva_usd'] + divisa_igtf_usd
+        ).quantize(Decimal('0.01'))
+
         lines = [
             f'Hola *Northline Auto Parts*, confirmo mi pedido *{sale.order_number}*:',
             '',
@@ -322,7 +335,12 @@ class StoreCheckoutView(APIView):
                     f'*Monto total a cancelar:* ${pricing["total_with_iva_usd"]:.2f} REF BCV '
                     f'(Bs. {pricing["total_with_iva_ves"]:,.2f} a tasa BCV {pricing["exchange_rate"]:.4f})'
                 ),
-                f'_Nota fiscal: pagos en Bs. están exentos de IGTF; pagos en divisas aplican +{igtf_pct:.0f}% de IGTF._',
+                (
+                    f'- Pago Divisa (USD): ${divisa_pricing["base_usd"]:.2f} + '
+                    f'IVA ({divisa_pricing["iva_percent"]}%) ${divisa_pricing["iva_usd"]:.2f} + '
+                    f'IGTF ({igtf_pct:.0f}%) ${divisa_igtf_usd:.2f} = *${divisa_total_with_igtf_usd:.2f} USD*'
+                ),
+                f'_Nota fiscal: pagos en Bs. están exentos de IGTF; pagos en divisas aplican IVA e IGTF (+{igtf_pct:.0f}%)._',
                 'Quedo atento para coordinar el pago y despacho de mi guía.',
             ]
         )
@@ -343,6 +361,9 @@ class StoreCheckoutView(APIView):
                 'iva_usd': str(pricing['iva_usd']),
                 'total_with_iva_usd': str(pricing['total_with_iva_usd']),
                 'total_with_iva_ves': str(pricing['total_with_iva_ves']),
+                'divisa_total_with_iva_usd': str(divisa_pricing['total_with_iva_usd']),
+                'divisa_igtf_usd': str(divisa_igtf_usd),
+                'divisa_total_with_igtf_usd': str(divisa_total_with_igtf_usd),
                 'exchange_rate_ves_per_usd': str(pricing['exchange_rate']),
                 'whatsapp_message': message_text,
                 'whatsapp_url': wa_url,

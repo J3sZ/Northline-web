@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../context/useStore'
 import {
-  calculateIgtf,
+  calculateDivisaBreakdown,
   calculatePriceBreakdown,
   formatBs,
   formatUSD,
@@ -57,6 +57,7 @@ export default function CartDrawer() {
     razonSocial: shippingDraft.razonSocial ?? user?.name ?? '',
     cedulaRif: shippingDraft.cedulaRif ?? user?.cedula_rif ?? '',
     telefono: shippingDraft.telefono ?? user?.phone_whatsapp ?? '',
+    email: shippingDraft.email ?? user?.email ?? '',
     agenciaEnvio: shippingDraft.agenciaEnvio ?? 'MRW',
     numeroAgencia: shippingDraft.numeroAgencia ?? '',
     direccion: shippingDraft.direccion ?? user?.address ?? '',
@@ -78,10 +79,11 @@ export default function CartDrawer() {
     storeRate?.exchange_rate_ves_per_usd,
     storeRate?.iva_rate_percent,
   )
-  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
-  const streetBase = Math.round((cartStreetSubtotal || 0) * 100) / 100
-  const streetIgtf = calculateIgtf(streetBase, true, igtfPct)
-  const streetTotalWithIgtf = Math.round((streetBase + streetIgtf) * 100) / 100
+  const divisa = calculateDivisaBreakdown(
+    cartStreetSubtotal || 0,
+    storeRate?.iva_rate_percent,
+    storeRate?.igtf_rate_percent,
+  )
 
   const updateShippingField = (field, value) => {
     if (isCartPaused) return
@@ -190,6 +192,11 @@ export default function CartDrawer() {
                     pendingOrder.totalWithIvaVes ?? pricing.totalWithIvaVes,
                   )}
                   )
+                  {pendingOrder.divisaTotalWithIgtfUsd && (
+                    <span className="mt-0.5 block text-[11px] font-medium text-amber-900">
+                      Pago Divisa (IVA + IGTF): ${pendingOrder.divisaTotalWithIgtfUsd} USD
+                    </span>
+                  )}
                 </p>
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <a
@@ -431,6 +438,21 @@ export default function CartDrawer() {
                       />
                     </div>
 
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F3A]">
+                        Correo electrónico (para confirmación de compra)
+                      </label>
+                      <input
+                        type="email"
+                        value={shippingValues.email}
+                        onChange={(e) =>
+                          updateShippingField('email', e.target.value)
+                        }
+                        placeholder="cliente@correo.com (opcional)"
+                        className="w-full rounded-md border border-[#C0C5CE] bg-white px-2.5 py-1.5 text-xs text-[#0B1F3A] outline-none focus:border-[#0B1F3A] disabled:bg-slate-100"
+                      />
+                    </div>
+
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-[#0B1F3A]">
                         Agencia de envío *
@@ -512,7 +534,7 @@ export default function CartDrawer() {
                         : 'text-[#0B1F3A]'
                     }`}
                   >
-                    USD Divisa
+                    Pago Divisa
                   </button>
                 </div>
               </div>
@@ -520,24 +542,30 @@ export default function CartDrawer() {
               {priceMode === 'USD' ? (
                 <div className="mb-3 space-y-1 text-xs">
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>Subtotal USD (Divisa)</span>
+                    <span>Subtotal Base (Pago Divisa)</span>
                     <span className="font-mono font-semibold text-[#0B1F3A]">
-                      ${streetBase.toFixed(2)}
+                      ${divisa.baseUsd.toFixed(2)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>IGTF ({igtfPct.toFixed(0)}% pago en divisa)</span>
+                    <span>IVA ({divisa.ivaPercent}%)</span>
                     <span className="font-mono font-semibold text-[#0B1F3A]">
-                      +${streetIgtf.toFixed(2)}
+                      +${divisa.ivaUsd.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>IGTF ({divisa.igtfPercent.toFixed(0)}% pago en divisa)</span>
+                    <span className="font-mono font-semibold text-[#0B1F3A]">
+                      +${divisa.igtfUsd.toFixed(2)}
                     </span>
                   </div>
                   <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-1.5">
                     <span className="font-semibold text-[#0B1F3A]">
-                      Total en Divisa USD
+                      Total Pago Divisa
                     </span>
                     <div className="text-right">
                       <span className="font-display block text-base font-bold text-[#C8102E]">
-                        ${streetTotalWithIgtf.toFixed(2)} USD
+                        ${divisa.totalWithIvaAndIgtfUsd.toFixed(2)} USD
                       </span>
                       <span className="font-mono text-[10px] text-slate-500">
                         REF BCV c/IVA: ${pricing.totalWithIvaUsd.toFixed(2)} (
@@ -574,9 +602,10 @@ export default function CartDrawer() {
                     </div>
                   </div>
                   <p className="mt-1 text-[10px] leading-snug text-slate-500">
-                    Pagos en Bs. exentos de IGTF · En Divisa USD: $
-                    {streetBase.toFixed(2)} + {igtfPct.toFixed(0)}% IGTF ={' '}
-                    <strong>${streetTotalWithIgtf.toFixed(2)} USD</strong>.
+                    Pagos en Bs. exentos de IGTF · Pago Divisa (USD): $
+                    {divisa.baseUsd.toFixed(2)} + {divisa.ivaPercent}% IVA +{' '}
+                    {divisa.igtfPercent.toFixed(0)}% IGTF ={' '}
+                    <strong>${divisa.totalWithIvaAndIgtfUsd.toFixed(2)} USD</strong>.
                   </p>
                 </div>
               )}

@@ -5,10 +5,12 @@ from decimal import Decimal
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+from html import escape as html_escape
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db import transaction
 
+from accounting.services import calculate_iva_and_ves, get_active_exchange_rate
 from accounts.models import User
 from .models import NotificationLog, Sale
 
@@ -47,9 +49,12 @@ def format_sale_message(
     items = list(sale.items.select_related('product_owner').all())
     if partner is not None:
         items = [i for i in items if i.product_owner_id == partner.id]
-        total_amount = sum((i.line_total_usd for i in items), Decimal('0.00'))
+        base_amount = sum((i.line_total_usd for i in items), Decimal('0.00'))
     else:
-        total_amount = sale.total_usd
+        base_amount = sale.total_usd
+
+    rate = sale.exchange_rate_used if sale.exchange_rate_used and sale.exchange_rate_used > 1 else get_active_exchange_rate()
+    pricing = calculate_iva_and_ves(base_amount, rate=rate)
 
     title = _event_title(event)
     subject = f'[Northline] {title} · {sale.order_number}'
@@ -61,12 +66,17 @@ def format_sale_message(
         f'Estado: {sale.get_status_display()}',
         f'Cliente: {sale.customer_name}',
     ]
+    if sale.customer_cedula_rif:
+        lines.append(f'Cédula / RIF: {sale.customer_cedula_rif}')
     if sale.customer_phone:
         lines.append(f'Teléfono cliente: {sale.customer_phone}')
     if sale.tracking_number:
         lines.append(f'Envío ({sale.get_shipping_carrier_display()}): Guía {sale.tracking_number}')
     else:
-        lines.append(f'Entrega: {sale.get_shipping_carrier_display()}')
+        agency = f' (Ag. {sale.shipping_agency_number})' if sale.shipping_agency_number else ''
+        lines.append(f'Entrega: {sale.get_shipping_carrier_display()}{agency}')
+    if sale.shipping_address:
+        lines.append(f'Dirección: {sale.shipping_address}')
 
     if partner is not None:
         lines.append(f'Socio: {partner.display_name} ({partner.partner_code or "S/C"})')
@@ -80,8 +90,57 @@ def format_sale_message(
         )
 
     lines.append('')
-    lines.append(f'*Total{" (Socio)" if partner else ""}: ${total_amount:.2f} USD*')
+    lines.append(f'Subtotal Base{" (Socio)" if partner else ""}: ${pricing["base_usd"]:.2f}')
+    lines.append(f'IVA ({pricing["iva_percent"]}%): ${pricing["iva_usd"]:.2f}')
+    lines.append(
+        f'*Total c/ IVA{" (Socio)" if partner else ""}: ${pricing["total_with_iva_usd"]:.2f} '
+        f'(Bs. {pricing["total_with_iva_ves"]:,.2f})*'
+    )
+    if partner is None and sale.igtf_usd and sale.igtf_usd > 0:
+        lines.append(f'IGTF Divisas aplicado: +${sale.igtf_usd:.2f} USD')
     return subject, '\n'.join(lines)
+
+
+def _render_sale_html_email(
+    *,
+    subject: str,
+    message: str,
+    sale: Sale,
+    event: str,
+    audience: str,
+) -> str:
+    """Genera una plantilla HTML limpia con identidad Northline para confirmación al cliente y equipo."""
+    badge = 'Confirmación de Compra' if audience == NotificationLog.Audience.CUSTOMER else _event_title(event)
+    body_rows = []
+    for raw_line in message.splitlines():
+        clean = raw_line.strip().replace('*', '')
+        if not clean:
+            body_rows.append('<tr><td style="height:8px;"></td></tr>')
+            continue
+        is_total = clean.startswith('Total c/ IVA') or clean.startswith('IGTF Divisas')
+        style = (
+            'font-weight:700;color:#C8102E;padding:4px 0;font-size:14px;'
+            if is_total
+            else 'color:#0B1F3A;padding:2px 0;font-size:13px;'
+        )
+        body_rows.append(f'<tr><td style="{style}">{html_escape(clean)}</td></tr>')
+
+    return (
+        '<!DOCTYPE html><html lang="es"><body style="margin:0;padding:24px;background:#F8FAFC;'
+        'font-family:Arial,Helvetica,sans-serif;color:#0B1F3A;">'
+        '<table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;'
+        'background:#FFFFFF;border:1px solid #C0C5CE;border-radius:8px;overflow:hidden;">'
+        '<tr><td style="background:#0B1F3A;padding:18px 24px;border-bottom:4px solid #C8102E;">'
+        '<div style="color:#FFFFFF;font-size:18px;font-weight:700;letter-spacing:0.5px;">NORTHLINE AUTO PARTS</div>'
+        f'<div style="color:#C0C5CE;font-size:12px;margin-top:4px;">{html_escape(badge)} · {html_escape(sale.order_number)}</div>'
+        '</td></tr>'
+        f'<tr><td style="padding:20px 24px;"><p style="margin:0 0 12px;font-size:13px;color:#475569;">{html_escape(subject)}</p>'
+        f'<table width="100%" cellpadding="0" cellspacing="0">{"".join(body_rows)}</table>'
+        '</td></tr>'
+        '<tr><td style="background:#F8FAFC;padding:12px 24px;border-top:1px solid #E2E8F0;font-size:11px;color:#64748B;">'
+        'Northline Auto Parts Venezuela · northlineautoparts.com · WhatsApp: +58 424-8113203'
+        '</td></tr></table></body></html>'
+    )
 
 
 def _post_json(url: str, payload: dict, headers: dict[str, str] | None = None) -> tuple[int, str]:
@@ -182,6 +241,40 @@ _WHATSAPP_DISPATCHERS = {
 }
 
 
+def send_whatsapp_text(raw_number: str, message: str) -> tuple[str, str, str, str]:
+    """Envía un mensaje de texto por el proveedor WhatsApp configurado y devuelve (status, provider, resp, err)."""
+    to_number = normalize_whatsapp_number(raw_number)
+    provider = getattr(settings, 'NORTHLINE_WHATSAPP_PROVIDER', 'CONSOLE').upper()
+
+    if not to_number:
+        return (
+            NotificationLog.Status.SKIPPED,
+            provider,
+            '',
+            'Número de WhatsApp inválido o vacío.',
+        )
+
+    dispatcher = _WHATSAPP_DISPATCHERS.get(provider)
+    if not dispatcher:
+        return (
+            NotificationLog.Status.FAILED,
+            provider,
+            '',
+            f'Proveedor WhatsApp desconocido: {provider}',
+        )
+
+    try:
+        return dispatcher(to_number, message)
+    except (urlerror.HTTPError, urlerror.URLError, OSError, ValueError) as exc:
+        logger.warning('Error enviando WhatsApp Bot (%s) a %s: %s', provider, to_number, exc)
+        return (
+            NotificationLog.Status.FAILED,
+            provider,
+            '',
+            str(exc)[:500],
+        )
+
+
 def deliver_whatsapp_notification(
     *,
     sale: Sale,
@@ -192,47 +285,7 @@ def deliver_whatsapp_notification(
     partner: User | None = None,
 ) -> NotificationLog:
     to_number = normalize_whatsapp_number(raw_number)
-    provider = getattr(settings, 'NORTHLINE_WHATSAPP_PROVIDER', 'CONSOLE').upper()
-
-    if not to_number:
-        return NotificationLog.objects.create(
-            sale=sale,
-            partner=partner,
-            event=event,
-            channel=NotificationLog.Channel.WHATSAPP,
-            audience=audience,
-            recipient=raw_number or '(vacío)',
-            message=message,
-            provider=provider,
-            status=NotificationLog.Status.SKIPPED,
-            error_message='Número de WhatsApp inválido o vacío.',
-        )
-
-    dispatcher = _WHATSAPP_DISPATCHERS.get(provider)
-    if not dispatcher:
-        return NotificationLog.objects.create(
-            sale=sale,
-            partner=partner,
-            event=event,
-            channel=NotificationLog.Channel.WHATSAPP,
-            audience=audience,
-            recipient=to_number,
-            message=message,
-            provider=provider,
-            status=NotificationLog.Status.FAILED,
-            error_message=f'Proveedor WhatsApp desconocido: {provider}',
-        )
-
-    try:
-        log_status, used_provider, resp_text, err_msg = dispatcher(to_number, message)
-    except (urlerror.HTTPError, urlerror.URLError, OSError, ValueError) as exc:
-        logger.warning('Error enviando WhatsApp Bot (%s) a %s: %s', provider, to_number, exc)
-        log_status, used_provider, resp_text, err_msg = (
-            NotificationLog.Status.FAILED,
-            provider,
-            '',
-            str(exc)[:500],
-        )
+    log_status, used_provider, resp_text, err_msg = send_whatsapp_text(raw_number, message)
 
     return NotificationLog.objects.create(
         sale=sale,
@@ -240,7 +293,7 @@ def deliver_whatsapp_notification(
         event=event,
         channel=NotificationLog.Channel.WHATSAPP,
         audience=audience,
-        recipient=to_number,
+        recipient=to_number or raw_number or '(vacío)',
         message=message,
         provider=used_provider,
         status=log_status,
@@ -278,11 +331,19 @@ def deliver_email_notification(
         )
 
     try:
+        html_body = _render_sale_html_email(
+            subject=subject,
+            message=message,
+            sale=sale,
+            event=event,
+            audience=audience,
+        )
         send_mail(
             subject=subject,
             message=message.replace('*', ''),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[clean_email],
+            html_message=html_body,
             fail_silently=False,
         )
         log_status = NotificationLog.Status.SENT
@@ -375,7 +436,7 @@ def dispatch_sale_notifications(sale_id: int, event: str) -> list[NotificationLo
             owner = item.product_owner
             if (
                 not owner
-                or owner.role != User.Role.SOCIO
+                or not owner.has_role(User.Role.SOCIO)
                 or owner.id in notified_partner_ids
             ):
                 continue

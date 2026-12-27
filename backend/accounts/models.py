@@ -41,6 +41,7 @@ class NorthlineUserManager(UserManager):
 
     def create_superuser(self, username=None, email=None, password=None, **extra_fields):
         extra_fields.setdefault('role', User.Role.DEV)
+        extra_fields.setdefault('roles', [User.Role.DEV])
         extra_fields.setdefault('is_staff', True)
         extra_fields.setdefault('is_superuser', True)
         if not username and email:
@@ -50,8 +51,8 @@ class NorthlineUserManager(UserManager):
 
 class User(AbstractUser):
     """
-    Usuario personalizado de Northline Auto Parts con control de acceso por roles (RBAC)
-    y código único de socio para vincular SKUs de inventario.
+    Usuario personalizado de Northline Auto Parts con control de acceso por múltiples roles (RBAC)
+    y código único de socio/owner para vincular SKUs de inventario.
     """
 
     class Role(models.TextChoices):
@@ -62,13 +63,29 @@ class User(AbstractUser):
         OWNER = 'OWNER', 'Owner'
         DEV = 'DEV', 'Desarrollador'
 
+    ROLE_PRECEDENCE = [
+        Role.DEV,
+        Role.OWNER,
+        Role.ADMINISTRADOR,
+        Role.SOCIO,
+        Role.CAJERO,
+        Role.CLIENTE,
+    ]
+    ROLE_LABELS = dict(Role.choices)
+
     email = models.EmailField('Correo electrónico', unique=True)
     role = models.CharField(
-        'Rol',
+        'Rol principal',
         max_length=20,
         choices=Role.choices,
         default=Role.CLIENTE,
         db_index=True,
+    )
+    roles = models.JSONField(
+        'Roles asignados',
+        default=list,
+        blank=True,
+        help_text='Lista de roles activos asignados al usuario (ej. ["OWNER", "DEV"]).',
     )
     partner_code = models.CharField(
         'Código único de socio / owner (prefijo SKU)',
@@ -114,34 +131,81 @@ class User(AbstractUser):
         Role.DEV,
     }
 
+    def _normalize_roles(self) -> list[str]:
+        valid = set(self.Role.values)
+        raw_list = list(self.roles) if isinstance(self.roles, (list, tuple)) else []
+        cleaned = []
+        for item in raw_list:
+            code = str(item or '').strip().upper()
+            if code in valid and code not in cleaned:
+                cleaned.append(code)
+        if not cleaned:
+            primary = (self.role or self.Role.CLIENTE).upper()
+            cleaned = [primary if primary in valid else self.Role.CLIENTE]
+        if len(cleaned) > 1 and self.Role.CLIENTE in cleaned:
+            cleaned = [r for r in cleaned if r != self.Role.CLIENTE]
+        order_idx = {code: idx for idx, code in enumerate(self.ROLE_PRECEDENCE)}
+        cleaned.sort(key=lambda c: order_idx.get(c, 99))
+        return cleaned
+
+    def get_roles(self) -> list[str]:
+        return self._normalize_roles()
+
+    def has_role(self, *allowed_roles: str) -> bool:
+        user_roles = set(self.get_roles())
+        return any(r in user_roles for r in allowed_roles)
+
+    def get_role_labels(self) -> list[str]:
+        return [self.ROLE_LABELS.get(r, r) for r in self.get_roles()]
+
+    def get_roles_display(self) -> str:
+        return ' · '.join(self.get_role_labels())
+
     def save(self, *args, **kwargs):
         if not self.username:
             self.username = _generate_unique_username(self.email, exclude_pk=self.pk)
 
-        if self.role in {self.Role.SOCIO, self.Role.OWNER}:
+        normalized_roles = self._normalize_roles()
+        self.roles = normalized_roles
+        self.role = normalized_roles[0]
+
+        if self.has_role(self.Role.SOCIO, self.Role.OWNER):
             if self.partner_code is not None:
                 cleaned = re.sub(r'[^A-Za-z0-9]', '', self.partner_code).upper()
                 self.partner_code = cleaned or None
             if not self.partner_code:
-                self.partner_code = _generate_unique_partner_code(self.role, exclude_pk=self.pk)
+                code_role = self.Role.OWNER if self.has_role(self.Role.OWNER) else self.Role.SOCIO
+                self.partner_code = _generate_unique_partner_code(code_role, exclude_pk=self.pk)
         else:
             self.partner_code = None
 
-        if self.role == self.Role.DEV:
+        if self.has_role(self.Role.DEV):
             self.is_staff = True
             self.is_superuser = True
-        elif self.role in self.INTERNAL_ROLES and not self.is_superuser:
+        elif any(r in self.INTERNAL_ROLES for r in normalized_roles) and not self.is_superuser:
             self.is_staff = True
 
         super().save(*args, **kwargs)
 
     @property
     def is_internal_staff(self) -> bool:
-        return self.role in self.INTERNAL_ROLES or self.is_superuser
+        return any(r in self.INTERNAL_ROLES for r in self.get_roles()) or self.is_superuser
 
     @property
     def is_management(self) -> bool:
-        return self.role in self.MANAGEMENT_ROLES or self.is_superuser
+        return any(r in self.MANAGEMENT_ROLES for r in self.get_roles()) or self.is_superuser
+
+    @property
+    def is_restricted_socio(self) -> bool:
+        return self.has_role(self.Role.SOCIO) and not self.is_management
+
+    @property
+    def is_cashier_only(self) -> bool:
+        return (
+            self.has_role(self.Role.CAJERO)
+            and not self.has_role(self.Role.SOCIO)
+            and not self.is_management
+        )
 
     @property
     def display_name(self) -> str:
@@ -150,4 +214,4 @@ class User(AbstractUser):
 
     def __str__(self) -> str:
         code = f' [{self.partner_code}]' if self.partner_code else ''
-        return f'{self.display_name}{code} ({self.get_role_display()})'
+        return f'{self.display_name}{code} ({self.get_roles_display()})'

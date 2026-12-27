@@ -17,6 +17,7 @@ class UserAdmin(RoleBasedAdminMixin, BaseUserAdmin):
         'first_name',
         'last_name',
         'role',
+        'roles',
         'partner_code',
         'phone_whatsapp',
         'equity_percentage',
@@ -40,6 +41,7 @@ class UserAdmin(RoleBasedAdminMixin, BaseUserAdmin):
             {
                 'fields': (
                     'role',
+                    'roles',
                     'partner_code',
                     'phone_whatsapp',
                     'cedula_rif',
@@ -60,6 +62,7 @@ class UserAdmin(RoleBasedAdminMixin, BaseUserAdmin):
                     'first_name',
                     'last_name',
                     'role',
+                    'roles',
                     'partner_code',
                     'phone_whatsapp',
                     'cedula_rif',

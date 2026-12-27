@@ -9,6 +9,34 @@ export const PANEL_ALLOWED_ROLES = new Set([
 
 export const MANAGEMENT_ROLES = new Set(['ADMINISTRADOR', 'OWNER', 'DEV'])
 
+export function getUserRoles(user) {
+  if (!user) return []
+  if (typeof user === 'string') return [user.toUpperCase()]
+  const list = Array.isArray(user.roles) ? user.roles : []
+  const merged = [...list, ...(user.role ? [user.role] : [])]
+    .map((r) => String(r || '').trim().toUpperCase())
+    .filter(Boolean)
+  return Array.from(new Set(merged))
+}
+
+export function userHasRole(user, role) {
+  return getUserRoles(user).includes(String(role || '').toUpperCase())
+}
+
+export function userHasAnyRole(user, allowed) {
+  const allowedList = Array.isArray(allowed) ? allowed : Array.from(allowed || [])
+  const roles = getUserRoles(user)
+  return allowedList.some((r) => roles.includes(String(r).toUpperCase()))
+}
+
+export function userCanAccessPanel(user) {
+  return userHasAnyRole(user, PANEL_ALLOWED_ROLES)
+}
+
+export function userIsManagement(user) {
+  return userHasAnyRole(user, MANAGEMENT_ROLES)
+}
+
 function apiUrl(path) {
   const base = (STORE_CONFIG.apiBaseUrl || '/api').replace(/\/$/, '')
   return `${base}${path}`
@@ -46,8 +74,8 @@ async function authedJson(path, token, options = {}) {
   return data
 }
 
-export async function fetchPanelOverview(token, role) {
-  if (role === 'SOCIO') {
+export async function fetchPanelOverview(token, userOrRole) {
+  if (!userIsManagement(userOrRole) && userHasRole(userOrRole, 'SOCIO')) {
     const [invReport, salesReport, valuation] = await Promise.all([
       authedJson('/reports/partner/inventory/', token),
       authedJson('/reports/partner/sales/', token),
@@ -471,4 +499,31 @@ export async function downloadInventoryPdfFile(token, partnerCode = '') {
     token,
     'inventario_northline.pdf',
   )
+}
+
+export async function fetchBotStatus(token) {
+  return authedJson('/sales/whatsapp-bot/status/', token)
+}
+
+export async function queryWhatsappBot(token, text) {
+  return authedJson('/sales/whatsapp-bot/query/', token, {
+    method: 'POST',
+    body: { text },
+  })
+}
+
+export async function sendBotTestNotification(token, payload) {
+  return authedJson('/sales/whatsapp-bot/test-send/', token, {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export async function fetchNotificationLogs(token, { channel = '', status = '' } = {}) {
+  const params = new URLSearchParams()
+  if (channel) params.set('channel', channel)
+  if (status) params.set('status', status)
+  const qs = params.toString()
+  const res = await authedJson(`/sales/notifications/${qs ? `?${qs}` : ''}`, token)
+  return res?.results || (Array.isArray(res) ? res : [])
 }

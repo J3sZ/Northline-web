@@ -192,3 +192,81 @@ class SalesNotificationBotTests(APITestCase):
         log = NotificationLog.objects.get(sale=sale, channel=NotificationLog.Channel.WHATSAPP)
         self.assertEqual(log.status, NotificationLog.Status.FAILED)
         self.assertIn('Connection refused', log.error_message)
+
+    @override_settings(
+        WHATSAPP_BOT_VERIFY_TOKEN='verify-northline-secret',
+        NORTHLINE_WHATSAPP_PROVIDER='CONSOLE',
+        NORTHLINE_NOTIFY_WHATSAPP_NUMBERS=['584120009999'],
+    )
+    def test_whatsapp_bot_webhook_queries_sales_inventory_and_respects_rbac(self):
+        # 1. Verificación Meta Cloud API (GET)
+        verify_ok = self.client.get(
+            '/api/sales/whatsapp-bot/webhook/?hub.mode=subscribe&hub.verify_token=verify-northline-secret&hub.challenge=123456'
+        )
+        self.assertEqual(verify_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(verify_ok.content.decode('utf-8'), '123456')
+
+        # 2. Admin consulta ventas e inventario vía webhook POST
+        with self.captureOnCommitCallbacks(execute=True):
+            sale = create_sale(
+                items_data=[
+                    {'product': self.p1, 'quantity': 1},
+                    {'product': self.p2, 'quantity': 1},
+                ],
+                customer_name='Cliente Bot Query',
+                customer_email='cliente_bot@test.com',
+                channel=Sale.Channel.POS,
+                created_by=self.admin,
+                confirm_immediately=True,
+                payments_data=[
+                    {
+                        'financial_account': self.usd_account,
+                        'method': SalePayment.PaymentMethod.EFECTIVO_USD,
+                        'amount_original': Decimal('121.80'),
+                    }
+                ],
+            )
+
+        # Correo HTML de confirmación enviado al cliente
+        cust_mail = next(m for m in mail.outbox if 'cliente_bot@test.com' in m.to)
+        self.assertIn(sale.order_number, cust_mail.subject)
+        self.assertTrue(len(cust_mail.alternatives) >= 1)
+
+        # Consulta de inventario por número de tienda oficial
+        bot_inv = self.client.post(
+            '/api/sales/whatsapp-bot/webhook/?token=verify-northline-secret',
+            {'from': '+58 412-000-9999', 'text': 'buscar PAD-01'},
+            format='json',
+        )
+        self.assertEqual(bot_inv.status_code, status.HTTP_200_OK)
+        self.assertTrue(bot_inv.data['replies'][0]['authorized'])
+        self.assertIn('Pastillas Socio 1', bot_inv.data['replies'][0]['reply'])
+
+        # Socio 1 consulta ventas e inventario y solo ve lo suyo (NO S02-ROT-02)
+        self.client.force_authenticate(user=self.socio1)
+        socio_sales = self.client.post(
+            '/api/sales/whatsapp-bot/query/',
+            {'text': 'ventas'},
+            format='json',
+        )
+        self.assertEqual(socio_sales.status_code, status.HTTP_200_OK)
+        self.assertIn('S01', socio_sales.data['reply'])
+
+        socio_search = self.client.post(
+            '/api/sales/whatsapp-bot/query/',
+            {'text': 'buscar Disco Socio 2'},
+            format='json',
+        )
+        self.assertEqual(socio_search.status_code, status.HTTP_200_OK)
+        self.assertNotIn('ROT-02', socio_search.data['reply'])
+
+        # Número no autorizado recibe rechazo sin exponer inventario
+        self.client.force_authenticate(user=None)
+        unauth_resp = self.client.post(
+            '/api/sales/whatsapp-bot/webhook/?token=verify-northline-secret',
+            {'from': '584991112233', 'text': 'ventas'},
+            format='json',
+        )
+        self.assertEqual(unauth_resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(unauth_resp.data['replies'][0]['authorized'])
+        self.assertIn('no autorizado', unauth_resp.data['replies'][0]['reply'].lower())

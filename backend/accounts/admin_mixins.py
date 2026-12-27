@@ -27,9 +27,9 @@ class RoleBasedAdminMixin:
         u = request.user
         if not u.is_authenticated or not u.is_active:
             return False
-        if u.is_superuser or u.role == User.Role.DEV:
+        if u.is_superuser or u.has_role(User.Role.DEV):
             return True
-        return u.role in roles
+        return u.has_role(*roles)
 
     def has_module_permission(self, request):
         return self._has_role(request, self.view_roles | self.write_roles)

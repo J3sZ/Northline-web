@@ -87,12 +87,17 @@ class UserManagementViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         actor = self.request.user
-        if not actor.is_superuser and actor.role == User.Role.ADMINISTRADOR:
-            qs = qs.filter(role__in=[User.Role.CLIENTE, User.Role.CAJERO])
-        elif not actor.is_superuser and actor.role == User.Role.OWNER:
-            qs = qs.exclude(role=User.Role.DEV)
-
-        role = self.request.query_params.get('role')
-        if role:
-            qs = qs.filter(role=role)
-        return qs
+        role_filter = self.request.query_params.get('role')
+        visible_ids = []
+        for u in qs:
+            if not actor.is_superuser and not actor.has_role(User.Role.DEV):
+                if actor.has_role(User.Role.OWNER):
+                    if u.has_role(User.Role.DEV):
+                        continue
+                elif actor.has_role(User.Role.ADMINISTRADOR):
+                    if any(r not in {User.Role.CLIENTE, User.Role.CAJERO} for r in u.get_roles()):
+                        continue
+            if role_filter and not u.has_role(role_filter):
+                continue
+            visible_ids.append(u.id)
+        return qs.filter(pk__in=visible_ids)

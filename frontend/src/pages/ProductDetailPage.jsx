@@ -14,7 +14,7 @@ import ProductImage from '../components/ProductImage'
 import { STORE_CONFIG } from '../config/store'
 import { useStore } from '../context/useStore'
 import {
-  calculateIgtf,
+  calculateDivisaBreakdown,
   calculatePriceBreakdown,
   fetchStoreProductDetail,
   formatBs,
@@ -119,11 +119,11 @@ export default function ProductDetailPage() {
   const unitIvaTotal = pricing.ivaUsd * quantity
   const grandTotalUsd = pricing.totalWithIvaUsd * quantity
   const grandTotalVes = pricing.totalWithIvaVes * quantity
-  const streetSubtotal = Math.round(streetUnit * quantity * 100) / 100
-  const igtfPct = Number(storeRate?.igtf_rate_percent ?? 3)
-  const streetIgtfUsd = calculateIgtf(streetSubtotal, true, igtfPct)
-  const streetTotalWithIgtf =
-    Math.round((streetSubtotal + streetIgtfUsd) * 100) / 100
+  const divisaSubtotal = calculateDivisaBreakdown(
+    streetUnit * quantity,
+    storeRate?.iva_rate_percent,
+    storeRate?.igtf_rate_percent,
+  )
   const productBrands =
     Array.isArray(product.brands) && product.brands.length > 0
       ? product.brands
@@ -151,6 +151,7 @@ export default function ProductDetailPage() {
     product.oem_code ? `- OEM: ${product.oem_code}` : null,
     `- Cantidad: ${quantity}`,
     `- Total c/ IVA (${pricing.ivaPercent}%): $${grandTotalUsd.toFixed(2)} REF BCV (${formatBs(grandTotalVes)})`,
+    `- Pago Divisa (USD): $${divisaSubtotal.baseUsd.toFixed(2)} + IVA (${divisaSubtotal.ivaPercent}%) $${divisaSubtotal.ivaUsd.toFixed(2)} + IGTF (${divisaSubtotal.igtfPercent.toFixed(0)}%) $${divisaSubtotal.igtfUsd.toFixed(2)} = $${divisaSubtotal.totalWithIvaAndIgtfUsd.toFixed(2)} USD`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -319,7 +320,7 @@ export default function ProductDetailPage() {
                             : 'text-[#0B1F3A] hover:bg-white'
                         }`}
                       >
-                        USD (Divisa)
+                        Pago Divisa (USD)
                       </button>
                     </div>
                   </div>
@@ -327,25 +328,37 @@ export default function ProductDetailPage() {
                   {priceMode === 'USD' ? (
                     <div className="space-y-2 text-sm">
                       <div className="flex items-center justify-between text-slate-600">
-                        <span>Precio Base en Divisa (USD Calle)</span>
+                        <span>Precio Base (Pago Divisa USD)</span>
                         <span className="font-mono font-semibold text-[#0B1F3A]">
-                          ${streetSubtotal.toFixed(2)} USD
+                          ${divisaSubtotal.baseUsd.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>IVA ({divisaSubtotal.ivaPercent}%)</span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          +${divisaSubtotal.ivaUsd.toFixed(2)} USD
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Subtotal con IVA</span>
+                        <span className="font-mono font-semibold text-[#0B1F3A]">
+                          ${divisaSubtotal.subtotalWithIvaUsd.toFixed(2)} USD
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-slate-600">
                         <span>
-                          IGTF Divisas ({igtfPct.toFixed(0)}% pago en moneda extranjera)
+                          IGTF Divisas ({divisaSubtotal.igtfPercent.toFixed(0)}% pago en moneda extranjera)
                         </span>
                         <span className="font-mono font-semibold text-[#0B1F3A]">
-                          +${streetIgtfUsd.toFixed(2)} USD
+                          +${divisaSubtotal.igtfUsd.toFixed(2)} USD
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between border-t border-[#C0C5CE]/50 pt-2">
                         <span className="font-display font-bold text-[#0B1F3A]">
-                          Total en Divisa (Efectivo / Zelle / Binance)
+                          Total Pago Divisa (Efectivo / Zelle / Binance)
                         </span>
                         <span className="font-display text-2xl font-bold text-[#C8102E]">
-                          ${streetTotalWithIgtf.toFixed(2)} USD
+                          ${divisaSubtotal.totalWithIvaAndIgtfUsd.toFixed(2)} USD
                         </span>
                       </div>
                       <div className="flex items-baseline justify-between rounded-md bg-[#F8FAFC] px-3 py-2.5">
@@ -388,10 +401,16 @@ export default function ProductDetailPage() {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        Pagos en Bolívares exentos de IGTF · En Divisa (USD): $
-                        {streetSubtotal.toFixed(2)} +{' '}
-                        {igtfPct.toFixed(0)}% IGTF ={' '}
-                        <strong>${streetTotalWithIgtf.toFixed(2)} USD</strong>.
+                        Pagos en Bolívares exentos de IGTF · En Pago Divisa (USD): $
+                        {divisaSubtotal.baseUsd.toFixed(2)} + IVA{' '}
+                        {divisaSubtotal.ivaPercent}% ($
+                        {divisaSubtotal.ivaUsd.toFixed(2)}) + IGTF{' '}
+                        {divisaSubtotal.igtfPercent.toFixed(0)}% ($
+                        {divisaSubtotal.igtfUsd.toFixed(2)}) ={' '}
+                        <strong>
+                          ${divisaSubtotal.totalWithIvaAndIgtfUsd.toFixed(2)} USD
+                        </strong>
+                        .
                       </p>
                     </div>
                   )}

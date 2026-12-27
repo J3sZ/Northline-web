@@ -127,7 +127,7 @@ class LedgerEntryViewSet(viewsets.ReadOnlyModelViewSet):
         if data['entry_type'] in {
             LedgerEntry.EntryType.EQUITY_IN,
             LedgerEntry.EntryType.EQUITY_OUT,
-        } and request.user.role not in {User.Role.OWNER, User.Role.DEV} and not request.user.is_superuser:
+        } and not request.user.has_role(User.Role.OWNER, User.Role.DEV) and not request.user.is_superuser:
             return Response(
                 {'detail': 'Solo el rol Dueño o Dev puede registrar movimientos de patrimonio de socios.'},
                 status=status.HTTP_403_FORBIDDEN,

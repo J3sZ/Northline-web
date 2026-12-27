@@ -10,7 +10,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../context/useStore'
-import { PANEL_ALLOWED_ROLES } from '../services/adminService'
+import { userCanAccessPanel } from '../services/adminService'
 import {
   filterAndSortProducts,
   formatUSD,
@@ -31,9 +31,7 @@ export default function Navbar() {
     setSearchQuery,
   } = useStore()
 
-  const canAccessPanel = Boolean(
-    user && authToken && PANEL_ALLOWED_ROLES.has(user.role),
-  )
+  const canAccessPanel = Boolean(user && authToken && userCanAccessPanel(user))
 
   const navigate = useNavigate()
   const location = useLocation()
