@@ -1,0 +1,73 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: northline_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-NLAP_db}
+      POSTGRES_USER: ${POSTGRES_USER:-northline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-northline_change_me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-northline} -d ${POSTGRES_DB:-NLAP_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    container_name: northline_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - ./.env.docker
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-NLAP_db}
+      POSTGRES_USER: ${POSTGRES_USER:-northline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-northline_change_me}
+    volumes:
+      - media_data:/app/media
+      - static_data:/app/staticfiles
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=4)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_WHATSAPP_NUMBER: ${NORTHLINE_WHATSAPP_NUMBER:-584248113203}
+        VITE_API_BASE_URL: /api
+    container_name: northline_web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:80"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: northline_tunnel
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    depends_on:
+      web:
+        condition: service_started
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+volumes:
+  pg_data:
+  media_data:
+  static_data:
