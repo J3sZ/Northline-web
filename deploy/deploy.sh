@@ -10,10 +10,20 @@ if [ ! -f ".env.docker" ]; then
   exit 1
 fi
 
-set -a
-# shellcheck disable=SC1091
-source .env.docker
-set +a
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%$'\r'}"
+  case "$line" in
+    ''|\#*) continue ;;
+  esac
+  if [[ "$line" == *=* ]]; then
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key//[[:space:]]/}"
+    val="${val#\"}"
+    val="${val%\"}"
+    export "$key=$val"
+  fi
+done < .env.docker
 
 if [[ "${POSTGRES_PASSWORD:-}" == *"CAMBIA_ESTA"* ]] || [[ "${DJANGO_SECRET_KEY:-}" == *"CAMBIA_ESTA"* ]]; then
   echo "ERROR: Aún hay claves de ejemplo en .env.docker (POSTGRES_PASSWORD o DJANGO_SECRET_KEY)."

@@ -9,10 +9,20 @@ if [ ! -f ".env.docker" ]; then
   exit 1
 fi
 
-set -a
-# shellcheck disable=SC1091
-source .env.docker
-set +a
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%$'\r'}"
+  case "$line" in
+    ''|\#*) continue ;;
+  esac
+  if [[ "$line" == *=* ]]; then
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key//[[:space:]]/}"
+    val="${val#\"}"
+    val="${val%\"}"
+    export "$key=$val"
+  fi
+done < .env.docker
 
 BACKUP_DIR="$ROOT_DIR/backups"
 mkdir -p "$BACKUP_DIR"
